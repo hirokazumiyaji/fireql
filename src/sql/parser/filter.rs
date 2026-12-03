@@ -5,7 +5,7 @@ use super::super::{CompareOp, FilterExpr, SqlValue, UnaryOp};
 use crate::error::{FireqlError, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Value};
+use sqlparser::ast::{Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Value};
 
 pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
     match expr {
@@ -47,10 +47,11 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
                 ))),
             }
         }
-        Expr::InList {
+        Expr::In {
             expr,
-            list,
+            target: InTarget::List(list),
             negated,
+            global: false,
         } => {
             let field = parse_field_expr(expr)?;
             let mut values = Vec::with_capacity(list.len());
