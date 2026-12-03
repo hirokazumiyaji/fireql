@@ -675,7 +675,7 @@ dependencies = [
  "csv",
  "firestore",
  "futures",
- "gcloud-sdk 0.33.2",
+ "gcloud-sdk",
  "http",
  "rand 0.10.4",
  "rustls",
@@ -695,7 +695,7 @@ dependencies = [
  "async-trait",
  "backon",
  "futures",
- "gcloud-sdk 0.34.1",
+ "gcloud-sdk",
  "hex",
  "hyper",
  "jiff 1.0.3",
@@ -834,34 +834,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "gcloud-sdk"
-version = "0.33.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6715afe64d16504b42487d2271e2a865c864699c4b562a541e696dabb28802f9"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "google-cloud-auth",
- "hyper",
- "jiff 0.2.35",
- "once_cell",
- "prost",
- "prost-types",
- "reqwest",
- "rustls",
- "secret-vault-value",
- "serde",
- "serde_json",
- "tokio",
- "tonic",
- "tonic-prost",
- "tower",
- "tower-layer",
- "tracing",
 ]
 
 [[package]]
