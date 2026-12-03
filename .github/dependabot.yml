@@ -8,12 +8,21 @@ updates:
     groups:
       firestore-and-gcloud-sdk:
         patterns:
-          - "firestore*"
-          - "gcloud-sdk*"
-      cargo-minor-patch:
+          - "firestore"
+          - "gcloud-sdk"
         update-types:
-          - minor
-          - patch
+          - "major"
+          - "minor"
+          - "patch"
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "firestore"
+          - "gcloud-sdk"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: github-actions
     directory: "/"
