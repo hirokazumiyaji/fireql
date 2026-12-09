@@ -193,7 +193,7 @@ pub struct Fireql {
 
 impl Fireql {
     pub async fn new(config: FireqlConfig) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let mut options = FirestoreDbOptions::new(config.project_id);
         if let Some(database_id) = config.database_id {
