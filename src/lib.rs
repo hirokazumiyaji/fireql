@@ -329,6 +329,13 @@ mod tests {
     }
 
     #[test]
+    fn with_database_id_sets_database() {
+        assert!(FireqlConfig::new("my-project").database_id.is_none());
+        let config = FireqlConfig::new("my-project").with_database_id("secondary");
+        assert_eq!(config.database_id.as_deref(), Some("secondary"));
+    }
+
+    #[test]
     fn default_config_has_no_emulator_host() {
         let config = FireqlConfig::new("my-project");
         assert!(config.emulator_host.is_none());

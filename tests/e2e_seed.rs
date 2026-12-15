@@ -2,7 +2,7 @@ mod support;
 
 use fireql::FireqlOutput;
 use std::process::Command;
-use support::{open_fireql, project_id, should_skip};
+use support::{open_fireql, project_id, should_skip, unique_suffix};
 
 fn run_seed(project_id: &str) -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_fireql-emulator-seed"))
@@ -29,7 +29,9 @@ async fn emulator_seed_provides_reusable_e2e_data() -> Result<(), Box<dyn std::e
         return Ok(());
     }
 
-    let project_id = project_id();
+    // The fixture uses fixed collection names, so a per-run project keeps
+    // concurrent runs against a shared emulator from clobbering each other.
+    let project_id = format!("{}-{}", project_id(), unique_suffix());
     // 1st seed: inserts initial documents
     run_seed(&project_id)?;
 
