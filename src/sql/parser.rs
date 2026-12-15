@@ -104,15 +104,21 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                 (update.output.is_some(), "OUTPUT"),
                 (update.or.is_some(), "UPDATE OR ..."),
             ])?;
-            let collection = parse_table_with_joins(&update.table)?;
-            let filter = update
+            let (collection, alias) = parse_table_with_joins(&update.table)?;
+            let qualifier = table_qualifier(&collection, alias.as_deref());
+            let mut filter = update
                 .selection
                 .map(|expr| filter::parse_filter_expr(&expr))
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
-            let assignments = parse_assignments(update.assignments)?;
-            let (order_by, limit) =
+            strip_filter_qualifier(&mut filter, qualifier);
+            let mut assignments = parse_assignments(update.assignments)?;
+            for (field, _) in &mut assignments {
+                strip_qualifier(field, qualifier);
+            }
+            let (mut order_by, limit) =
                 parse_order_and_limit_from_query_parts(Some(update.order_by), update.limit)?;
+            strip_order_by_qualifier(&mut order_by, qualifier);
             Ok(StatementAst::Update(UpdateStatement {
                 collection,
                 assignments,
@@ -137,14 +143,17 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                     "Only one FROM source is supported in DELETE".to_string(),
                 ));
             }
-            let collection = parse_table_with_joins(&from[0])?;
-            let filter = delete
+            let (collection, alias) = parse_table_with_joins(&from[0])?;
+            let qualifier = table_qualifier(&collection, alias.as_deref());
+            let mut filter = delete
                 .selection
                 .map(|expr| filter::parse_filter_expr(&expr))
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
-            let (order_by, limit) =
+            strip_filter_qualifier(&mut filter, qualifier);
+            let (mut order_by, limit) =
                 parse_order_and_limit_from_query_parts(Some(delete.order_by), delete.limit)?;
+            strip_order_by_qualifier(&mut order_by, qualifier);
             Ok(StatementAst::Delete(DeleteStatement {
                 collection,
                 filter,
@@ -372,7 +381,8 @@ fn parse_select(
     }
 
     let (collection, alias, joins) = parse_table_with_joins_for_select(&select.from[0])?;
-    let projection = parse_projection(&select.projection)?;
+    let qualifier = table_qualifier(&collection, alias.as_deref());
+    let mut projection = parse_projection(&select.projection)?;
 
     if joins.is_some() && matches!(projection, SelectProjection::Aggregations(_)) {
         return Err(FireqlError::Unsupported(
@@ -380,12 +390,21 @@ fn parse_select(
         ));
     }
 
-    let filter = select
+    let mut filter = select
         .selection
         .map(|expr| filter::parse_filter_expr(&expr))
         .transpose()?;
-    let (order_by, limit) =
+    let (mut order_by, limit) =
         parse_order_and_limit_from_query_parts(Some(order_by_exprs), limit_expr)?;
+
+    if let Some(filter) = &mut filter {
+        strip_filter_qualifier(filter, qualifier);
+    }
+    strip_order_by_qualifier(&mut order_by, qualifier);
+    // JOIN rows keep alias-prefixed keys, so a JOIN projection must stay qualified.
+    if joins.is_none() {
+        strip_projection_qualifier(&mut projection, qualifier);
+    }
 
     if joins.is_some() && !order_by.is_empty() {
         return Err(FireqlError::Unsupported(
@@ -419,6 +438,60 @@ fn parse_select(
         limit,
         joins,
     }))
+}
+
+/// The name a statement's own fields may be qualified with: the alias if any,
+/// otherwise the collection id.
+fn table_qualifier<'a>(collection: &'a CollectionSpec, alias: Option<&'a str>) -> &'a str {
+    alias.unwrap_or(&collection.collection_id)
+}
+
+/// Fields are addressed relative to the queried collection, so a leading
+/// `qualifier.` would otherwise be sent to Firestore as a nested map path.
+fn strip_qualifier(field: &mut String, qualifier: &str) {
+    if let Some(rest) = field
+        .strip_prefix(qualifier)
+        .and_then(|rest| rest.strip_prefix('.'))
+    {
+        *field = rest.to_string();
+    }
+}
+
+fn strip_filter_qualifier(filter: &mut FilterExpr, qualifier: &str) {
+    match filter {
+        FilterExpr::Compare { field, .. }
+        | FilterExpr::ArrayContains { field, .. }
+        | FilterExpr::ArrayContainsAny { field, .. }
+        | FilterExpr::InList { field, .. }
+        | FilterExpr::Unary { field, .. } => strip_qualifier(field, qualifier),
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            for f in filters {
+                strip_filter_qualifier(f, qualifier);
+            }
+        }
+    }
+}
+
+fn strip_order_by_qualifier(order_by: &mut [OrderBy], qualifier: &str) {
+    for order in order_by {
+        strip_qualifier(&mut order.field, qualifier);
+    }
+}
+
+fn strip_projection_qualifier(projection: &mut SelectProjection, qualifier: &str) {
+    match projection {
+        SelectProjection::Fields(Projection::All) => {}
+        SelectProjection::Fields(Projection::Fields(fields)) => {
+            for field in fields {
+                strip_qualifier(field, qualifier);
+            }
+        }
+        SelectProjection::Aggregations(aggregates) => {
+            for field in aggregates.iter_mut().filter_map(|agg| agg.field.as_mut()) {
+                strip_qualifier(field, qualifier);
+            }
+        }
+    }
 }
 
 /// In a JOIN query the WHERE filter is pushed to the left (FROM) collection

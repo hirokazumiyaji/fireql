@@ -138,6 +138,8 @@ match output {
 
 `WHERE` は必須です。
 
+SELECT / UPDATE / DELETE ではテーブル別名を使えます（`FROM users u`、`UPDATE users u`）。JOIN 以外では、WHERE / ORDER BY / SELECT / SET のフィールド先頭の `別名.`（別名がなければ `<collection>.`）は取り除かれ、`u.name` はトップレベルのフィールド `name` を指します。
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`

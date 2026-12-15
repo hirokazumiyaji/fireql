@@ -138,6 +138,8 @@ match output {
 
 `WHERE` is required.
 
+SELECT / UPDATE / DELETE accept a table alias (`FROM users u`, `UPDATE users u`). Outside JOIN, a leading `alias.` (or `<collection>.` when there is no alias) on WHERE / ORDER BY / SELECT / SET fields is removed, so `u.name` refers to the top-level field `name`.
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`

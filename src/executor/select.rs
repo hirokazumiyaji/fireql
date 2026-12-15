@@ -130,55 +130,6 @@ pub(super) async fn execute_select(
     }
 }
 
-/// Rewrites every field reference in `filter` via `f`, recursing into
-/// AND/OR composites. Shared by alias stripping and future field rewrites.
-fn map_filter_fields(filter: &FilterExpr, f: &mut impl FnMut(&str) -> String) -> FilterExpr {
-    match filter {
-        FilterExpr::Compare { field, op, value } => FilterExpr::Compare {
-            field: f(field),
-            op: *op,
-            value: value.clone(),
-        },
-        FilterExpr::ArrayContains { field, value } => FilterExpr::ArrayContains {
-            field: f(field),
-            value: value.clone(),
-        },
-        FilterExpr::ArrayContainsAny { field, values } => FilterExpr::ArrayContainsAny {
-            field: f(field),
-            values: values.clone(),
-        },
-        FilterExpr::InList {
-            field,
-            values,
-            negated,
-        } => FilterExpr::InList {
-            field: f(field),
-            values: values.clone(),
-            negated: *negated,
-        },
-        FilterExpr::Unary { field, op } => FilterExpr::Unary {
-            field: f(field),
-            op: *op,
-        },
-        FilterExpr::And(exprs) => {
-            FilterExpr::And(exprs.iter().map(|e| map_filter_fields(e, f)).collect())
-        }
-        FilterExpr::Or(exprs) => {
-            FilterExpr::Or(exprs.iter().map(|e| map_filter_fields(e, f)).collect())
-        }
-    }
-}
-
-fn strip_alias_from_filter(filter: &FilterExpr, alias: &str) -> FilterExpr {
-    let prefix = format!("{alias}.");
-    map_filter_fields(filter, &mut |field| {
-        field
-            .strip_prefix(prefix.as_str())
-            .unwrap_or(field)
-            .to_string()
-    })
-}
-
 /// Resolves the left-side join key for a join step against `current_result`.
 ///
 /// `__name__` resolves to the leading table's `DocOutput.id`, which is
@@ -224,13 +175,9 @@ async fn execute_join_select(
         .alias
         .as_deref()
         .unwrap_or(&stmt.collection.collection_id);
-    let stripped_filter = stmt
-        .filter
-        .as_ref()
-        .map(|f| strip_alias_from_filter(f, left_alias));
     let left_planned = plan_select(
         &stmt.collection,
-        stripped_filter.as_ref(),
+        stmt.filter.as_ref(),
         &stmt.order_by,
         stmt.limit,
         None,
