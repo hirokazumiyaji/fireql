@@ -48,15 +48,27 @@ cat query.sql | fireql --project-id my-project
 ```
 
 `--batch-parallelism` で INSERT SELECT/UPDATE/DELETE のバッチ実行を並列化できます。
+`UPDATE` はドキュメントを再作成しません。一致後、書き込み前に削除されたドキュメントは失敗として数えられます。
 
 ```bash
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
 ```
 
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
+
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
+
+Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
 
 ## ライブラリ
 
@@ -92,7 +104,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 
 CLI では `--format json|csv|table` で出力形式を選択できます。
 
-> CSV 出力では、`=` `+` `-` `@` などで始まる文字列セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
+> CSV 出力では、`=` `+` `-` `@`・TAB・CR で始まる文字列セルと参照セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
 
 すべての値は `_firestore_type` タグ付きで JSON 出力されます。プリミティブ型（null, bool, int, double, string）も同様です。
 
@@ -137,7 +149,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:
@@ -154,9 +166,9 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 # または全テスト:
-cargo test --all
+cargo test --all --all-features
 ```
 
 固定の e2e データを emulator に投入したい場合は `fireql-emulator-seed` を使います。投入定義は `fixtures/emulator-e2e.json` にあります。
@@ -164,7 +176,7 @@ cargo test --all
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 投入後は次のようなクエリをそのまま使えます。
