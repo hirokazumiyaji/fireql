@@ -102,6 +102,47 @@ async fn emulator_select_update_delete() -> Result<(), Box<dyn std::error::Error
 }
 
 #[tokio::test]
+async fn emulator_quoted_field_names_are_single_segments() -> Result<(), Box<dyn std::error::Error>>
+{
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let collection = format!("fireql_quoted_{}", unique_suffix());
+    let data = json!({ "first-name": "Alice", "a.b": 1, "a": { "b": 2 } });
+    create_test_doc(&db, &collection, "u1", &data).await?;
+
+    let sql = format!(
+        "SELECT \"first-name\", \"a.b\" FROM {collection} WHERE \"first-name\" = 'Alice' AND \"a.b\" = 1 ORDER BY \"a.b\""
+    );
+    match fireql.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].data.get("first-name"),
+                Some(&FireqlValue::String("Alice".into()))
+            );
+            assert_eq!(rows[0].data.get("a.b"), Some(&FireqlValue::Integer(1)));
+            assert!(!rows[0].data.contains_key("a"));
+        }
+        _ => panic!("expected rows"),
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_with_access_token_select_insert() -> Result<(), Box<dyn std::error::Error>> {
     if should_skip() {
         eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");

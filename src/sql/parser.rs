@@ -243,6 +243,13 @@ fn validate_insert_select_projection(
     columns: Option<&[String]>,
     projection: &SelectProjection,
 ) -> Result<()> {
+    // `INSERT INTO collection("a/b") ...` parses as a column list on a
+    // collection named `collection`; reject it instead of writing there.
+    if let Some(column) = columns.into_iter().flatten().find(|c| c.contains('/')) {
+        return Err(FireqlError::Unsupported(format!(
+            "INSERT destination column `{column}` cannot contain '/'; use collection('path') for a collection path"
+        )));
+    }
     match (columns, projection) {
         (None, SelectProjection::Fields(Projection::All)) => Ok(()),
         (None, SelectProjection::Fields(Projection::Fields(_))) => Err(FireqlError::Unsupported(

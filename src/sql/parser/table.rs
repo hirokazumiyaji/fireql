@@ -2,7 +2,7 @@
 //! 単純名・サブコレクションパス）と JOIN ON 句を CollectionSpec / JoinSpec へ
 //! 変換する。
 
-use super::super::{CollectionSpec, JoinSpec, JoinType};
+use super::super::{split_path, CollectionSpec, JoinSpec, JoinType, PathKind};
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
     Expr, FunctionArg, FunctionArgExpr, ObjectName, ObjectNamePart, TableFactor, TableObject,
@@ -198,6 +198,7 @@ fn collection_function_arg(args: &[FunctionArg], context: &str) -> Result<String
 
 fn parse_collection_group_args(args: &[FunctionArg]) -> Result<CollectionSpec> {
     let collection_id = collection_function_arg(args, "collection_group()")?;
+    split_path(&collection_id, PathKind::CollectionId)?;
     Ok(CollectionSpec {
         collection_id,
         parent_path: None,
@@ -229,6 +230,7 @@ fn parse_object_name(name: &ObjectName) -> Result<CollectionSpec> {
             ))
         }
     };
+    split_path(&ident.value, PathKind::CollectionId)?;
     Ok(CollectionSpec {
         collection_id: ident.value.clone(),
         parent_path: None,

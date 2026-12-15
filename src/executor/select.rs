@@ -3,7 +3,9 @@ use crate::error::{FireqlError, Result};
 use crate::joiner::{chunk_keys, extract_join_keys, hash_join, JoinParams};
 use crate::output::{DocOutput, FireqlOutput};
 use crate::planner::{plan_aggregation, plan_select, PlannedSelect, MAX_IN_VALUES};
-use crate::sql::{FilterExpr, JoinSpec, Projection, SelectProjection, SqlValue};
+use crate::sql::{
+    field_path_segments, FilterExpr, JoinSpec, Projection, SelectProjection, SqlValue,
+};
 use crate::value::FireqlValue;
 use firestore::FirestoreDb;
 use futures::stream::BoxStream;
@@ -376,6 +378,7 @@ fn retain_projected_fields(rows: &mut [DocOutput], projection: &SelectProjection
 
     let mut retained_keys: HashSet<String> = HashSet::new();
     for field in fields {
+        let field = &field_path_segments(field).join(".");
         if available_keys.contains(field) {
             retained_keys.insert(field.clone());
         }

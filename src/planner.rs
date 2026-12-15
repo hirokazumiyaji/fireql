@@ -275,6 +275,7 @@ fn expand_reference_path(path: &str, documents_path: Option<&str>) -> Result<Str
     if is_absolute_resource_name(path) {
         return Ok(path.to_string());
     }
+    crate::sql::split_path(path, crate::sql::PathKind::Document)?;
     let base = documents_path
         .ok_or_else(|| FireqlError::InvalidQuery("ref(path) requires absolute path".to_string()))?;
     Ok(format!("{base}/{path}"))
@@ -631,6 +632,16 @@ mod tests {
                 assert_eq!(path, "projects/p/databases/(default)/documents/projects/p1");
             }
             _ => panic!("expected reference value"),
+        }
+    }
+
+    #[test]
+    fn reference_rejects_invalid_relative_path() {
+        for path in ["/users/u1", "users", "users//u1"] {
+            let value = SqlValue::Reference(path.to_string());
+            let result =
+                sql_value_to_firestore(&value, Some("projects/p/databases/(default)/documents"));
+            assert!(result.is_err(), "{path}");
         }
     }
 

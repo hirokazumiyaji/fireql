@@ -1,7 +1,7 @@
 //! WHERE 句・値式の解析。フィルタ式、配列関数フィルタ、リテラル、
 //! ref()/timestamp()/CURRENT_TIMESTAMP などの値関数を扱う。
 
-use super::super::{CompareOp, FilterExpr, SqlValue, UnaryOp};
+use super::super::{field_path, CompareOp, FilterExpr, SqlValue, UnaryOp};
 use crate::error::{FireqlError, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
@@ -187,12 +187,10 @@ fn merge_filters(expr: FilterExpr) -> FilterExpr {
 
 pub(in crate::sql) fn parse_field_expr(expr: &Expr) -> Result<String> {
     match expr {
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
-        Expr::CompoundIdentifier(idents) => Ok(idents
-            .iter()
-            .map(|ident| ident.value.as_str())
-            .collect::<Vec<_>>()
-            .join(".")),
+        Expr::Identifier(ident) => Ok(field_path([ident.value.as_str()])),
+        Expr::CompoundIdentifier(idents) => {
+            Ok(field_path(idents.iter().map(|ident| ident.value.as_str())))
+        }
         other => Err(FireqlError::Unsupported(format!(
             "Unsupported field expression: {other}"
         ))),

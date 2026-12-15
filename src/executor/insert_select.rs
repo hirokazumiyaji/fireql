@@ -4,10 +4,15 @@ use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
 use crate::output::FireqlOutput;
 use crate::planner::plan_select;
-use crate::sql::{CollectionSpec, InsertSelectStatement, Projection, SelectProjection};
+use crate::sql::{
+    field_path_segments, CollectionSpec, InsertSelectStatement, Projection, SelectProjection,
+};
 use firestore::{firestore_document_from_map, FirestoreDb};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gcloud_sdk::google::firestore::v1::{precondition, write, Document, Precondition, Write};
+use gcloud_sdk::google::firestore::v1::value::ValueType;
+use gcloud_sdk::google::firestore::v1::{
+    precondition, write, Document, Precondition, Value, Write,
+};
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::Value as JsonValue;
 
@@ -149,7 +154,7 @@ fn build_insert_select_parts(
                 if source == "__name__" {
                     let value: firestore::FirestoreValue = JsonValue::String(doc_id.clone()).into();
                     fields.push((target.clone(), value));
-                } else if let Some(value) = doc.fields.get(source) {
+                } else if let Some(value) = lookup_field(&doc, source) {
                     fields.push((
                         target.clone(),
                         firestore::FirestoreValue::from(value.clone()),
@@ -165,6 +170,18 @@ fn build_insert_select_parts(
     }
 }
 
+fn lookup_field<'a>(doc: &'a Document, path: &str) -> Option<&'a Value> {
+    let segments = field_path_segments(path);
+    let (first, rest) = segments.split_first()?;
+    rest.iter()
+        .try_fold(doc.fields.get(first)?, |value, segment| {
+            match &value.value_type {
+                Some(ValueType::MapValue(map)) => map.fields.get(segment),
+                _ => None,
+            }
+        })
+}
+
 fn generate_document_id() -> String {
     Alphanumeric.sample_string(&mut rand::rng(), 20)
 }
@@ -172,8 +189,7 @@ fn generate_document_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gcloud_sdk::google::firestore::v1::value::ValueType;
-    use gcloud_sdk::google::firestore::v1::{Document, Value};
+    use gcloud_sdk::google::firestore::v1::MapValue;
     use std::collections::HashMap;
 
     fn document(name: &str, fields: Vec<(&str, Value)>) -> Document {
@@ -264,6 +280,40 @@ mod tests {
         assert_eq!(
             parts.fields[0].1.value.value_type,
             Some(ValueType::StringValue("Alice".into()))
+        );
+    }
+
+    #[test]
+    fn insert_select_parts_resolve_quoted_and_nested_source_fields() {
+        let doc = document(
+            "projects/p/databases/(default)/documents/users/u1",
+            vec![
+                ("first-name", string_value("Alice")),
+                (
+                    "a",
+                    Value {
+                        value_type: Some(ValueType::MapValue(MapValue {
+                            fields: HashMap::from([("b".to_string(), integer_value(1))]),
+                        })),
+                    },
+                ),
+            ],
+        );
+        let columns = vec!["name".to_string(), "b".to_string()];
+        let source_fields = vec!["`first-name`".to_string(), "a.b".to_string()];
+
+        let parts =
+            build_insert_select_parts(doc, Some(&columns), &Projection::Fields(source_fields))
+                .expect("parts");
+
+        assert_eq!(parts.fields.len(), 2);
+        assert_eq!(
+            parts.fields[0].1.value.value_type,
+            Some(ValueType::StringValue("Alice".into()))
+        );
+        assert_eq!(
+            parts.fields[1].1.value.value_type,
+            Some(ValueType::IntegerValue(1))
         );
     }
 }
