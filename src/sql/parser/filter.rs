@@ -30,7 +30,7 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
                 | BinaryOperator::Gt
                 | BinaryOperator::GtEq => {
                     let field = parse_field_expr(left)?;
-                    let value = parse_value_expr(right)?;
+                    let value = parse_comparison_value(right)?;
                     let op = match op {
                         BinaryOperator::Eq => CompareOp::Eq,
                         BinaryOperator::NotEq => CompareOp::NotEq,
@@ -56,7 +56,7 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
             let field = parse_field_expr(expr)?;
             let mut values = Vec::with_capacity(list.len());
             for item in list {
-                values.push(parse_value_expr(item)?);
+                values.push(parse_comparison_value(item)?);
             }
             Ok(FilterExpr::InList {
                 field,
@@ -83,6 +83,18 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
             "Unsupported WHERE expression: {other}"
         ))),
     }
+}
+
+/// Comparing with NULL is never true in SQL, but Firestore would treat it as a
+/// null-equality filter, so it is rejected in favor of `IS [NOT] NULL`.
+fn parse_comparison_value(expr: &Expr) -> Result<SqlValue> {
+    let value = parse_value_expr(expr)?;
+    if matches!(value, SqlValue::Literal(JsonValue::Null)) {
+        return Err(FireqlError::InvalidQuery(
+            "Comparison with NULL is not supported; use IS NULL or IS NOT NULL".to_string(),
+        ));
+    }
+    Ok(value)
 }
 
 fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterExpr> {

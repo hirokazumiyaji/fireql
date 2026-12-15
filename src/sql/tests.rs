@@ -878,3 +878,42 @@ fn select_for_update_is_rejected() {
     let err = parse_sql("SELECT * FROM users FOR UPDATE").unwrap_err();
     assert!(matches!(err, FireqlError::Unsupported(_)));
 }
+
+fn parse_where(sql: &str) -> Result<FilterExpr> {
+    match parse_sql(sql)? {
+        StatementAst::Select(select) => Ok(select.filter.expect("filter")),
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn parse_is_null() {
+    let filter = parse_where("SELECT * FROM users WHERE deleted_at IS NULL").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::Unary { ref field, op: UnaryOp::IsNull } if field == "deleted_at"
+    ));
+}
+
+#[test]
+fn parse_is_not_null() {
+    let filter = parse_where("SELECT * FROM users WHERE deleted_at IS NOT NULL").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::Unary { ref field, op: UnaryOp::IsNotNull } if field == "deleted_at"
+    ));
+}
+
+#[test]
+fn comparison_with_null_is_rejected() {
+    for sql in [
+        "SELECT * FROM users WHERE a = NULL",
+        "SELECT * FROM users WHERE a > NULL",
+        "SELECT * FROM users WHERE a IN (NULL)",
+        "SELECT * FROM users WHERE a NOT IN (NULL, 1)",
+    ] {
+        let err = parse_where(sql).unwrap_err();
+        assert!(matches!(err, FireqlError::InvalidQuery(_)), "{sql}: {err}");
+        assert!(err.to_string().contains("IS NULL"), "{sql}: {err}");
+    }
+}

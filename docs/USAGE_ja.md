@@ -205,7 +205,7 @@ SELECT * FROM users u INNER JOIN orders o ON u.__name__ = o.user_id
 
 - 比較: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - `IN`, `NOT IN`
-- `IS NULL`, `IS NOT NULL`
+- `IS NULL`, `IS NOT NULL`（`a = NULL` や `a IN (NULL)` のような `NULL` との比較・`IN` リストはエラーになります。`IS [NOT] NULL` を使ってください）
 - `AND`, `OR`
 - `array_contains(field, value)`
 - `array_contains_any(field, [v1, v2, ...])`
@@ -311,7 +311,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:
