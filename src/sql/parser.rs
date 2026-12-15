@@ -12,7 +12,7 @@ use super::{
 };
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
-    AssignmentTarget, Expr, FromTable, FunctionArgExpr, FunctionArguments, OrderByExpr,
+    AssignmentTarget, Distinct, Expr, FromTable, FunctionArgExpr, FunctionArguments, OrderByExpr,
     OrderByKind, OrderBySort, Query, Select, SelectItem, SetExpr, Statement, Value,
 };
 use sqlparser::dialect::GenericDialect;
@@ -28,11 +28,18 @@ pub(super) fn reject_function_modifiers(
     function: &sqlparser::ast::Function,
     context: &str,
 ) -> Result<()> {
-    let has_distinct = matches!(
+    let has_list_modifiers = matches!(
         &function.args,
-        FunctionArguments::List(list) if list.duplicate_treatment.is_some()
+        FunctionArguments::List(list)
+            if list.duplicate_treatment.is_some() || !list.clauses.is_empty()
     );
-    if has_distinct || function.filter.is_some() || function.over.is_some() {
+    if has_list_modifiers
+        || !matches!(function.parameters, FunctionArguments::None)
+        || !function.within_group.is_empty()
+        || function.null_treatment.is_some()
+        || function.filter.is_some()
+        || function.over.is_some()
+    {
         return Err(FireqlError::Unsupported(format!(
             "{context} modifiers are not supported"
         )));
@@ -300,6 +307,11 @@ pub(super) fn parse_query(query: Query) -> Result<StatementAst> {
 
     let order_by_exprs = match query.order_by {
         Some(order_by) => match order_by.kind {
+            OrderByKind::Expressions(_) if order_by.interpolate.is_some() => {
+                return Err(FireqlError::Unsupported(
+                    "INTERPOLATE is not supported".to_string(),
+                ))
+            }
             OrderByKind::Expressions(exprs) => exprs,
             OrderByKind::All(_) => {
                 return Err(FireqlError::Unsupported(
@@ -311,12 +323,15 @@ pub(super) fn parse_query(query: Query) -> Result<StatementAst> {
     };
 
     let limit_expr = match query.limit_clause {
-        Some(sqlparser::ast::LimitClause::LimitOffset { limit, offset, .. }) => {
-            if offset.is_some() {
-                return Err(FireqlError::Unsupported(
-                    "OFFSET is not supported".to_string(),
-                ));
-            }
+        Some(sqlparser::ast::LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) => {
+            reject_unsupported_clauses(&[
+                (offset.is_some(), "OFFSET"),
+                (!limit_by.is_empty(), "LIMIT BY"),
+            ])?;
             limit
         }
         Some(sqlparser::ast::LimitClause::OffsetCommaLimit { .. }) => {
@@ -341,7 +356,10 @@ fn parse_select(
     limit_expr: Option<Expr>,
 ) -> Result<StatementAst> {
     reject_unsupported_clauses(&[
-        (select.distinct.is_some(), "DISTINCT"),
+        (
+            matches!(select.distinct, Some(Distinct::Distinct | Distinct::On(_))),
+            "DISTINCT",
+        ),
         (select.top.is_some(), "TOP"),
         (select.having.is_some(), "HAVING"),
         (select.qualify.is_some(), "QUALIFY"),
@@ -457,8 +475,21 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
     let mut has_wildcard = false;
     for item in items {
         match item {
-            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => {
+            SelectItem::Wildcard(options) => {
+                reject_unsupported_clauses(&[
+                    (options.opt_ilike.is_some(), "SELECT * ILIKE"),
+                    (options.opt_exclude.is_some(), "SELECT * EXCLUDE"),
+                    (options.opt_except.is_some(), "SELECT * EXCEPT"),
+                    (options.opt_replace.is_some(), "SELECT * REPLACE"),
+                    (options.opt_rename.is_some(), "SELECT * RENAME"),
+                    (options.opt_alias.is_some(), "SELECT * AS"),
+                ])?;
                 has_wildcard = true;
+            }
+            SelectItem::QualifiedWildcard(_, _) => {
+                return Err(FireqlError::Unsupported(
+                    "Qualified wildcard (e.g. t.*) is not supported".to_string(),
+                ));
             }
             SelectItem::UnnamedExpr(expr) => {
                 if let Some(agg) = parse_aggregate_expr(expr, None)? {
@@ -498,7 +529,9 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
     } else if !fields.is_empty() {
         Ok(SelectProjection::Fields(Projection::Fields(fields)))
     } else {
-        Ok(SelectProjection::Fields(Projection::All))
+        Err(FireqlError::Unsupported(
+            "SELECT requires at least one projection item".to_string(),
+        ))
     }
 }
 
@@ -610,6 +643,10 @@ fn parse_order_and_limit_from_query_parts(
 }
 
 fn parse_order_by_expr(expr: &OrderByExpr) -> Result<OrderBy> {
+    reject_unsupported_clauses(&[
+        (expr.options.nulls_first.is_some(), "NULLS FIRST/LAST"),
+        (expr.with_fill.is_some(), "WITH FILL"),
+    ])?;
     let field = parse_field_expr(&expr.expr)?;
     let direction = match &expr.options.sort {
         Some(OrderBySort::Asc) | None => OrderDirection::Asc,

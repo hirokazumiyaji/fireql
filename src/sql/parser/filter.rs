@@ -204,7 +204,8 @@ pub(in crate::sql) fn parse_value_expr(expr: &Expr) -> Result<SqlValue> {
         Expr::Value(vws) => Ok(SqlValue::Literal(parse_value(&vws.value)?)),
         Expr::Function(function) => parse_value_function(function),
         Expr::Identifier(ident) => {
-            if ident.value.eq_ignore_ascii_case("current_timestamp") {
+            if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("current_timestamp")
+            {
                 Ok(SqlValue::CurrentTimestamp)
             } else {
                 Err(FireqlError::Unsupported(format!(
@@ -238,6 +239,7 @@ pub(in crate::sql) fn parse_value_expr(expr: &Expr) -> Result<SqlValue> {
 }
 
 fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue> {
+    super::reject_function_modifiers(function, "Value function")?;
     let name = super::object_name_to_string(&function.name);
     let name_lower = name.to_ascii_lowercase();
     let args = parse_function_args(&function.args)?;
