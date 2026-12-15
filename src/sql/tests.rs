@@ -640,6 +640,64 @@ fn parse_left_join() {
 }
 
 #[test]
+fn parse_plain_join_as_inner() {
+    let stmt = parse_sql("SELECT * FROM users u JOIN orders o ON u.id = o.user_id").unwrap();
+    match stmt {
+        StatementAst::Select(select) => {
+            let join = &select.joins;
+            assert!(matches!(join[0].join_type, JoinType::Inner));
+        }
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn join_on_rejects_invalid_qualifiers() {
+    for sql in [
+        "SELECT * FROM users u INNER JOIN orders o ON o.a = o.b",
+        "SELECT * FROM users u INNER JOIN orders o ON u.a = u.b",
+        "SELECT * FROM users u INNER JOIN orders o ON x.id = o.uid",
+        "SELECT * FROM users u INNER JOIN orders o ON u.id = x.uid",
+        "SELECT * FROM users u INNER JOIN orders o ON u.id = orders.uid",
+        "SELECT * FROM users u INNER JOIN orders o ON u.id = o.uid \
+         INNER JOIN items i ON i.oid = x.id",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(matches!(err, FireqlError::Unsupported(_)), "{sql}");
+    }
+}
+
+#[test]
+fn join_rejects_duplicate_alias() {
+    for sql in [
+        "SELECT * FROM users u LEFT JOIN orders u ON u.id = u.uid",
+        "SELECT * FROM users INNER JOIN users ON users.id = users.ref",
+        "SELECT * FROM users u INNER JOIN orders o ON u.id = o.uid \
+         INNER JOIN items o ON o.id = u.id",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(matches!(err, FireqlError::Unsupported(_)), "{sql}");
+    }
+}
+
+#[test]
+fn join_on_collection_group_document_name_is_rejected() {
+    let err = parse_sql(
+        "SELECT * FROM users u INNER JOIN collection_group('posts') p ON u.post_id = p.__name__",
+    )
+    .unwrap_err();
+    assert!(matches!(err, FireqlError::Unsupported(_)));
+}
+
+#[test]
+fn join_on_collection_group_regular_field_is_accepted() {
+    parse_sql(
+        "SELECT * FROM users u INNER JOIN collection_group('posts') p ON u.__name__ = p.author_id",
+    )
+    .unwrap();
+}
+
+#[test]
 fn parse_join_with_alias() {
     let sql = "SELECT * FROM users u INNER JOIN orders o ON u.id = o.user_id";
     let stmt = parse_sql(sql).unwrap();

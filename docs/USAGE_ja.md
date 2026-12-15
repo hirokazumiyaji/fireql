@@ -200,8 +200,10 @@ SELECT / UPDATE / DELETE ではテーブル別名を使えます（`FROM users u
 
 ### JOIN
 
-- `INNER JOIN` / `LEFT JOIN` に対応
+- `INNER JOIN` / `LEFT JOIN` に対応。修飾なしの `JOIN` は `INNER JOIN` として扱います
 - 結合条件は等値（`=`）のみ。`ON left.field = right.field` の形式で、`__name__`（document ID）も結合キーに使えます
+- ON 句の一方は先行テーブル、もう一方は新しく結合するテーブルを参照する必要があります。未知の修飾名やテーブル別名の重複はエラーになります
+- `collection_group()` のテーブルの `__name__` での結合には対応していません。右側の `__name__` で結合する場合、document ID になり得ない左側のキー（文字列以外、空文字、`/` を含む文字列）はマッチしません
 - 複数の JOIN を連結できます。2 つ目以降の JOIN の ON 句では、それまでに結合したテーブル（右側テーブルを含む）を左辺に参照でき、`o.__name__` のように先行テーブルの document ID も結合キーに使えます
 - 結合は **クライアント側** で実行されます。左側のクエリ結果から結合キーを集め、右側を `IN`（最大 30 件ずつ分割）で取得してハッシュ結合します
 - 出力フィールドはテーブル別名（または collection ID）で接頭辞が付きます（例: `users.name`, `orders.amount`）。結合したテーブルの document ID は `{別名}.__name__` として出力されます
