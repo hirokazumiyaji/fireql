@@ -5,6 +5,25 @@ edition = "2021"
 description = "SQL query interface for Google Cloud Firestore"
 license = "MIT"
 repository = "https://github.com/hirokazumiyaji/fireql"
+homepage = "https://github.com/hirokazumiyaji/fireql"
+documentation = "https://docs.rs/fireql"
+rust-version = "1.91"
+keywords = ["firestore", "sql", "gcp", "cli"]
+categories = ["command-line-utilities", "database"]
+exclude = [".github", "AGENTS.md", "mise.toml", ".claude", ".worktrees"]
+
+[features]
+# Development-only: keeps the emulator seed binary out of `cargo install`.
+emulator-seed = []
+
+[[bin]]
+name = "fireql-emulator-seed"
+path = "src/bin/fireql-emulator-seed.rs"
+required-features = ["emulator-seed"]
+
+[[test]]
+name = "e2e_seed"
+required-features = ["emulator-seed"]
 
 [dependencies]
 firestore = { version = "0.67", default-features = false, features = ["tls-webpki-roots"] }
@@ -12,7 +31,7 @@ gcloud-sdk = { version = "0.34", default-features = false, features = ["tls-webp
 sqlparser = "0.64"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 thiserror = "2.0"
 tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 rustls = "0.23"
@@ -23,3 +42,13 @@ csv = "1.3"
 comfy-table = "8"
 rand = "0.10"
 http = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+redundant_clone = "deny"
+implicit_clone = "deny"
+unnecessary_to_owned = "deny"
+clone_on_ref_ptr = "deny"
+assigning_clones = "deny"

@@ -20,12 +20,7 @@ pub(in crate::sql) fn parse_table_with_joins(table: &TableWithJoins) -> Result<C
 
 pub(in crate::sql) fn parse_table_with_joins_for_select(
     table: &TableWithJoins,
-) -> Result<(CollectionSpec, Option<String>, Option<Vec<JoinSpec>>)> {
-    if table.joins.is_empty() {
-        let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
-        return Ok((collection, alias, None));
-    }
-
+) -> Result<(CollectionSpec, Option<String>, Vec<JoinSpec>)> {
     let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
     let mut join_specs = Vec::with_capacity(table.joins.len());
     // Chained JOIN では 2 つ目以降の JOIN の ON 句が、先頭テーブルだけでなく
@@ -96,7 +91,7 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
         preceding_names.push(right_name);
     }
 
-    Ok((collection, alias, Some(join_specs)))
+    Ok((collection, alias, join_specs))
 }
 
 fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec, Option<String>)> {

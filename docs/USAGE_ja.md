@@ -30,16 +30,27 @@ cat query.sql | ./target/release/fireql --project-id my-project
 |---|---|
 | `--project-id` | GCP プロジェクト ID（必須。環境変数 `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` でも可） |
 | `--database-id` | Firestore database ID（省略時は `(default)`） |
-| `--credentials` | サービスアカウント JSON のパス |
-| `--sql` | SQL を直接渡す（省略時は stdin から読む） |
+| `--credentials` | 認証情報の JSON ファイルのパス |
+| `--sql` | SQL を直接渡す（省略時は stdin から読む。stdin が端末の場合はエラー） |
 | `--pretty` | JSON を整形出力 |
 | `--format` | 出力フォーマット（`json`（既定）/ `csv` / `table`） |
-| `--batch-parallelism` | UPDATE/DELETE のバッチ並列度（既定 1） |
+| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1。1 以上を指定） |
+
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
 
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
+
+Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
 
 ## 2. ライブラリ
 
@@ -60,6 +71,43 @@ let output = fireql.execute("SELECT * FROM users LIMIT 5").await?;
 
 // JSON 出力
 println!("{}", serde_json::to_string_pretty(&output)?);
+```
+
+### 設定
+
+`FireqlConfig::new(project_id)` はビルダーを返します。認証系のメソッドは、後から呼んだものが前の設定を上書きします。どれも指定しない場合は ADC を使います。
+
+| メソッド | 説明 |
+|---|---|
+| `with_database_id(id)` | Firestore database ID（省略時は `(default)`） |
+| `with_credentials_path(path)` | サービスアカウント JSON キーファイルのパス |
+| `with_credentials_json(json)` | 認証情報の JSON 文字列（`service_account` / `authorized_user` / `impersonated_service_account` / `external_account`。`type` が無い場合は `service_account` として扱う） |
+| `with_authorized_user(client_id, client_secret, refresh_token)` | OAuth ユーザー認証情報（自動でリフレッシュ） |
+| `with_access_token(token)` | 発行済みの OAuth アクセストークンを Bearer として送る。リフレッシュと有効期限の管理は呼び出し側の責任 |
+| `with_emulator_host(host)` | `FIRESTORE_EMULATOR_HOST` を設定せずに Firestore エミュレータ（`host:port` または URL）へ接続する。認証情報を明示しない場合は、エミュレータが認証を行わないためダミーのトークンを送る |
+| `with_batch_parallelism(n)` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1、最小 1） |
+
+### ストリーミング
+
+`Fireql::execute_stream(&self, sql: &str) -> Result<FireqlStream<'_>>` は、単純な SELECT の行をドキュメントの到着順にストリームで返します。結果の件数によらずメモリ使用量は一定です。
+
+- `FireqlStream::Rows(stream)`: JOIN や集計を含まない SELECT の場合。`Stream<Item = Result<DocOutput>>` です
+- `FireqlStream::Completed(output)`: それ以外の文の場合。`execute` と同じ `FireqlOutput` です
+
+ストリームの行は、次の関数で書き出せます。どちらも 1 行ごとに flush します。
+
+- `write_csv_rows_stream(rows, out).await` — CSV。ヘッダは先頭行のフィールド
+- `write_json_rows_stream(rows, out, pretty).await` — `execute` の結果をシリアライズしたものと同じ JSON 配列
+
+`rows` は `Stream<Item = Result<DocOutput>> + Unpin`、`out` は `std::io::Write` を実装する任意の型です。`write_csv_rows(rows, out)` は、メモリ上にある行（`IntoIterator<Item = DocOutput>`）を書き出す同期版です。
+
+```rust
+use fireql::{write_csv_rows_stream, FireqlStream};
+
+match fireql.execute_stream("SELECT * FROM users").await? {
+    FireqlStream::Rows(rows) => write_csv_rows_stream(rows, std::io::stdout().lock()).await?,
+    FireqlStream::Completed(output) => println!("{}", serde_json::to_string(&output)?),
+}
 ```
 
 ### FireqlValue による型付きアクセス
@@ -138,6 +186,8 @@ match output {
 
 `WHERE` は必須です。
 
+`UPDATE` は存在するドキュメントにのみ書き込みます。一致したドキュメントが書き込み前に削除された場合は、再作成されずに `NOT_FOUND` で失敗します。その件数は `affected` に含まれず、ステートメントは部分失敗として報告されます。
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`
@@ -168,7 +218,7 @@ SELECT * FROM users u INNER JOIN orders o ON u.__name__ = o.user_id
 
 - 比較: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - `IN`, `NOT IN`
-- `IS NULL`, `IS NOT NULL`
+- `IS NULL`, `IS NOT NULL`（`a = NULL` や `a IN (NULL)` のような `NULL` との比較・`IN` リストはエラーになります。`IS [NOT] NULL` を使ってください）
 - `AND`, `OR`
 - `array_contains(field, value)`
 - `array_contains_any(field, [v1, v2, ...])`
@@ -213,7 +263,7 @@ SELECT AVG(score) FROM users WHERE active = true;
       },
       "profile_ref": {
         "_firestore_type": "reference",
-        "value": "projects/my-project/databases/(default)/documents/profiles/user1"
+        "value": "profiles/user1"
       },
       "location": {
         "_firestore_type": "geopoint",
@@ -245,7 +295,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 - `--format csv`: ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）。後続行だけが持つフィールドは列に出ません
 - `--format table`: 表示用のため全行のフィールド union をバッファリングします
-- ライブラリから CSV を逐次書き出す場合は `write_csv_rows` を使えます
+- ライブラリから行を逐次書き出す場合は `execute_stream` と `write_csv_rows_stream` / `write_json_rows_stream` を使えます（[ストリーミング](#ストリーミング) を参照）
 
 ## 7. Firestore 制約（実装で検証）
 
@@ -274,7 +324,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:
@@ -290,7 +340,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 固定の e2e データを投入する場合は `fixtures/emulator-e2e.json` を `fireql-emulator-seed` で流し込みます。
@@ -298,7 +348,7 @@ cargo test --test emulator --test e2e_seed
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 投入後にそのまま使えるクエリ:
