@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Errors returned by fireql.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum FireqlError {
     /// The SQL text could not be parsed.
     #[error("SQL parse error: {0}")]
@@ -29,9 +30,27 @@ pub enum FireqlError {
         /// Why the key cannot be joined on.
         reason: String,
     },
-    /// A write failed after `affected` documents were already written.
-    #[error("Partial failure after {affected} writes: {error}")]
-    PartialFailure { affected: u64, error: String },
+    /// Firestore rejected the write to a single document.
+    #[error("Write to {document} failed (code {code}): {message}")]
+    Write {
+        /// The path of the document that failed.
+        document: String,
+        /// The gRPC status code returned by Firestore.
+        code: i32,
+        /// The error message returned by Firestore.
+        message: String,
+    },
+    /// Some writes of a multi-document statement failed while others succeeded.
+    #[error("Partial failure: {affected} writes succeeded, {failed} failed: {first_error}")]
+    PartialFailure {
+        /// The number of documents written successfully.
+        affected: u64,
+        /// The number of documents whose write failed.
+        failed: u64,
+        /// The first error encountered.
+        #[source]
+        first_error: Box<FireqlError>,
+    },
     /// Firestore returned an error.
     #[error("Firestore error: {0}")]
     Firestore(#[from] firestore::errors::FirestoreError),
@@ -43,7 +62,20 @@ pub enum FireqlError {
     Io(#[from] std::io::Error),
     /// Rendering the output failed.
     #[error("Format error: {0}")]
-    Format(String),
+    Format(csv::Error),
+}
+
+impl From<csv::Error> for FireqlError {
+    fn from(err: csv::Error) -> Self {
+        // Keep the io::Error so the CLI can recognize a closed pipe.
+        if !err.is_io_error() {
+            return Self::Format(err);
+        }
+        let csv::ErrorKind::Io(io) = err.into_kind() else {
+            unreachable!("is_io_error guarantees an Io kind")
+        };
+        Self::Io(io)
+    }
 }
 
 /// Result type used throughout fireql.
