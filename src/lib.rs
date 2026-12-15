@@ -1,3 +1,25 @@
+//! Query Google Cloud Firestore with SQL.
+//!
+//! Build a [`FireqlConfig`], connect with [`Fireql::new`], then run statements
+//! with [`Fireql::execute`] or stream SELECT rows with [`Fireql::execute_stream`].
+//! Results can be rendered with [`Format`] or the `write_*` helpers.
+//!
+//! ```no_run
+//! # async fn run() -> fireql::Result<()> {
+//! use fireql::{Fireql, FireqlConfig, FireqlOutput};
+//!
+//! let fireql = Fireql::new(FireqlConfig::new("my-project")).await?;
+//! if let FireqlOutput::Rows(rows) = fireql.execute("SELECT * FROM users LIMIT 5").await? {
+//!     for row in rows {
+//!         println!("{}: {:?}", row.id, row.data);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! See `docs/USAGE.md` in the repository for the supported SQL.
+
 mod error;
 mod executor;
 pub mod format;
@@ -102,6 +124,10 @@ fn credentials_from_json(json: &str) -> Result<Credentials> {
     credentials.map_err(|err| FireqlError::InvalidConfig(err.to_string()))
 }
 
+/// Connection settings for [`Fireql::new`].
+///
+/// Without explicit credentials, Application Default Credentials are used.
+/// When several credential builders are called, the last one wins.
 pub struct FireqlConfig {
     project_id: String,
     database_id: Option<String>,
@@ -111,6 +137,8 @@ pub struct FireqlConfig {
 }
 
 impl FireqlConfig {
+    /// Creates a config for the Firestore project `project_id`, using the
+    /// `(default)` database and Application Default Credentials.
     pub fn new(project_id: impl Into<String>) -> Self {
         Self {
             project_id: project_id.into(),
@@ -121,21 +149,33 @@ impl FireqlConfig {
         }
     }
 
+    /// Targets the named database instead of `(default)`.
+    #[must_use]
     pub fn with_database_id(mut self, database_id: impl Into<String>) -> Self {
         self.database_id = Some(database_id.into());
         self
     }
 
+    /// Authenticates with the credentials JSON file at `path`.
+    #[must_use]
     pub fn with_credentials_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.credentials_source = Some(CredentialSource::FilePath(path.into()));
         self
     }
 
+    /// Authenticates with credentials given as a JSON string (service account,
+    /// authorized user, impersonated service account or external account).
+    ///
+    /// The JSON is validated by [`Fireql::new`], not here.
+    #[must_use]
     pub fn with_credentials_json(mut self, json: impl Into<String>) -> Self {
         self.credentials_source = Some(CredentialSource::Json(json.into()));
         self
     }
 
+    /// Authenticates as an OAuth user from a client id, client secret and
+    /// refresh token.
+    #[must_use]
     pub fn with_authorized_user(
         self,
         client_id: impl Into<String>,
@@ -155,6 +195,7 @@ impl FireqlConfig {
     ///
     /// Token refresh and expiry handling are the caller's responsibility; expired tokens
     /// surface as Firestore authentication errors.
+    #[must_use]
     pub fn with_access_token(mut self, token: impl Into<String>) -> Self {
         self.credentials_source = Some(CredentialSource::AccessToken(token.into()));
         self
@@ -167,11 +208,15 @@ impl FireqlConfig {
     /// change per connection without mutating the process environment. Unless
     /// credentials are configured explicitly, a stub token is used because the
     /// emulator does not authenticate requests.
+    #[must_use]
     pub fn with_emulator_host(mut self, host: impl Into<String>) -> Self {
         self.emulator_host = Some(host.into());
         self
     }
 
+    /// Sets how many write batches INSERT SELECT, UPDATE and DELETE commit
+    /// concurrently. Defaults to 1; `0` is treated as 1.
+    #[must_use]
     pub fn with_batch_parallelism(mut self, parallelism: usize) -> Self {
         self.batch_parallelism = parallelism.max(1);
         self
@@ -186,12 +231,19 @@ fn emulator_api_url(host: &str) -> String {
     }
 }
 
+/// A Firestore connection that executes SQL statements.
 pub struct Fireql {
     db: FirestoreDb,
     batch_parallelism: usize,
 }
 
 impl Fireql {
+    /// Connects to Firestore using `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FireqlError::InvalidConfig`] for malformed credentials and
+    /// [`FireqlError::Firestore`] when the client cannot be created.
     pub async fn new(config: FireqlConfig) -> Result<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -233,6 +285,13 @@ impl Fireql {
         })
     }
 
+    /// Executes a single SQL statement and returns its whole output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the SQL cannot be parsed or is unsupported, when
+    /// Firestore rejects a request, or [`FireqlError::PartialFailure`] when a
+    /// multi-batch write fails after some batches were committed.
     pub async fn execute(&self, sql: &str) -> Result<FireqlOutput> {
         let stmt = sql::parse_sql(sql)?;
         executor::execute(&self.db, stmt, self.batch_parallelism).await
@@ -244,6 +303,11 @@ impl Fireql {
     /// [`DocOutput`]s that avoids buffering the whole result set in memory.
     /// All other statement kinds (and SELECTs with JOIN or aggregation) return
     /// [`FireqlStream::Completed`] with the same output as [`Fireql::execute`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Fireql::execute`]. Errors that occur while
+    /// streaming are yielded as items of [`FireqlStream::Rows`].
     pub async fn execute_stream(&self, sql: &str) -> Result<FireqlStream<'_>> {
         let stmt = sql::parse_sql(sql)?;
         executor::execute_stream(&self.db, stmt, self.batch_parallelism).await

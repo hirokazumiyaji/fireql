@@ -4,15 +4,24 @@ use crate::value::FireqlValue;
 use futures::StreamExt;
 use std::collections::HashMap;
 
+/// Output format for rendering a [`FireqlOutput`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
+    /// JSON (the default).
     #[default]
     Json,
+    /// CSV with `id`, `path` and `data.<field>` columns.
     Csv,
+    /// A human-readable text table.
     Table,
 }
 
 impl Format {
+    /// Renders `output` as a string; `pretty` only affects JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when serialization fails.
     pub fn format(&self, output: &FireqlOutput, pretty: bool) -> Result<String> {
         match self {
             Self::Json => format_json(output, pretty),
@@ -160,6 +169,10 @@ fn csv_error(e: csv::Error) -> crate::error::FireqlError {
 /// Suitable for streaming: once the header is written, each subsequent row is
 /// written and flushed independently without a full-field union scan, so
 /// consumers observe rows as they are handed to the writer (#28, #55).
+///
+/// # Errors
+///
+/// Returns an error when writing to `out` fails.
 pub fn write_csv_rows<W: std::io::Write>(
     rows: impl IntoIterator<Item = DocOutput>,
     mut out: W,
@@ -208,6 +221,10 @@ fn flush_csv<W: std::io::Write>(wtr: &mut csv::Writer<W>) -> Result<()> {
 /// downstream consumers observe documents incrementally (#55). Uses the first
 /// row's field set as the header (#28) and produces the same bytes as
 /// [`write_csv_rows`]. Writes nothing for an empty stream.
+///
+/// # Errors
+///
+/// Returns the first error yielded by `rows`, or an error when writing fails.
 pub async fn write_csv_rows_stream<S, W>(mut rows: S, out: W) -> Result<()>
 where
     S: futures::Stream<Item = Result<DocOutput>> + Unpin,
@@ -236,6 +253,10 @@ where
 /// it arrives (#55). Byte-identical to `Format::Json.format(&FireqlOutput::Rows(..), pretty)`
 /// for the same rows in both compact and pretty modes. Does not write a
 /// trailing newline.
+///
+/// # Errors
+///
+/// Returns the first error yielded by `rows`, or an error when writing fails.
 pub async fn write_json_rows_stream<S, W>(mut rows: S, mut out: W, pretty: bool) -> Result<()>
 where
     S: futures::Stream<Item = Result<DocOutput>> + Unpin,

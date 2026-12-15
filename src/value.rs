@@ -4,6 +4,9 @@ use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use std::collections::HashMap;
 
+/// A Firestore field value.
+///
+/// `Reference` holds the full resource name of the referenced document.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FireqlValue {
     Null,
@@ -66,6 +69,12 @@ impl FireqlValue {
             .collect()
     }
 
+    /// Renders the value as unquoted text, as used in CSV and table output.
+    ///
+    /// `Null` becomes an empty string, bytes are base64-encoded, timestamps use
+    /// RFC 3339, references become database-relative document paths, and geo
+    /// points, arrays and maps are rendered as JSON.
+    #[must_use]
     pub fn to_plain_string(&self) -> String {
         match self {
             Self::Null => String::new(),
