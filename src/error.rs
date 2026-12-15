@@ -16,8 +16,19 @@ pub enum FireqlError {
     InvalidQuery(String),
     #[error("Cannot join on field `{field}`: {reason}")]
     UnsupportedJoinKey { field: String, reason: String },
-    #[error("Partial failure after {affected} writes: {error}")]
-    PartialFailure { affected: u64, error: String },
+    #[error("Write to {document} failed (code {code}): {message}")]
+    Write {
+        document: String,
+        code: i32,
+        message: String,
+    },
+    #[error("Partial failure: {affected} writes succeeded, {failed} failed: {first_error}")]
+    PartialFailure {
+        affected: u64,
+        failed: u64,
+        #[source]
+        first_error: Box<FireqlError>,
+    },
     #[error("Firestore error: {0}")]
     Firestore(#[from] firestore::errors::FirestoreError),
     #[error("Serialization error: {0}")]
@@ -25,7 +36,20 @@ pub enum FireqlError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Format error: {0}")]
-    Format(String),
+    Format(csv::Error),
+}
+
+impl From<csv::Error> for FireqlError {
+    fn from(err: csv::Error) -> Self {
+        // Keep the io::Error so the CLI can recognize a closed pipe.
+        if !err.is_io_error() {
+            return Self::Format(err);
+        }
+        let csv::ErrorKind::Io(io) = err.into_kind() else {
+            unreachable!("is_io_error guarantees an Io kind")
+        };
+        Self::Io(io)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, FireqlError>;
