@@ -59,6 +59,8 @@ fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" -
 - ADC（`gcloud auth application-default login` など）
 - 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
 
+Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
+
 ## ライブラリ
 
 ライブラリとして使う場合、結果は `FireqlValue` 型で返されます。Firestore 固有の型情報（Timestamp, Reference など）がそのまま保持されます。
