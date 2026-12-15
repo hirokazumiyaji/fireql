@@ -5,6 +5,7 @@ use serde::{Serialize, Serializer};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum FireqlValue {
     Null,
     Boolean(bool),

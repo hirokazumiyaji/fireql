@@ -102,6 +102,7 @@ fn credentials_from_json(json: &str) -> Result<Credentials> {
     credentials.map_err(|err| FireqlError::InvalidConfig(err.to_string()))
 }
 
+#[derive(Debug)]
 pub struct FireqlConfig {
     project_id: String,
     database_id: Option<String>,
@@ -186,15 +187,20 @@ fn emulator_api_url(host: &str) -> String {
     }
 }
 
+#[derive(Debug)]
 pub struct Fireql {
     db: FirestoreDb,
     batch_parallelism: usize,
 }
 
 impl Fireql {
+    /// Connects to Firestore using `config`.
+    ///
+    /// This does not install a process-wide rustls `CryptoProvider`. fireql's
+    /// dependencies enable only the `aws-lc-rs` provider, which rustls selects
+    /// automatically; an application that also enables another provider must
+    /// call `CryptoProvider::install_default` itself before calling this.
     pub async fn new(config: FireqlConfig) -> Result<Self> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
         let mut options = FirestoreDbOptions::new(config.project_id);
         if let Some(database_id) = config.database_id {
             options = options.with_database_id(database_id);
@@ -301,6 +307,14 @@ mod tests {
             format!("{source:?}"),
             "CredentialSource::AccessToken(<redacted>)"
         );
+    }
+
+    #[test]
+    fn config_debug_redacts_credentials() {
+        let config = FireqlConfig::new("my-project").with_access_token("secret-token");
+        let debug = format!("{config:?}");
+        assert!(debug.contains("my-project"), "got: {debug}");
+        assert!(!debug.contains("secret-token"), "got: {debug}");
     }
 
     #[test]

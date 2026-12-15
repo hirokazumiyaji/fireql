@@ -62,6 +62,10 @@ let output = fireql.execute("SELECT * FROM users LIMIT 5").await?;
 println!("{}", serde_json::to_string_pretty(&output)?);
 ```
 
+`FireqlOutput`・`FireqlValue`・`FireqlStream`・`FireqlError` は `#[non_exhaustive]` なので、`match` にはワイルドカードのアームが必要です。
+
+`Fireql::new` はプロセス全体の rustls `CryptoProvider` を設定しません。fireql が有効にするのは `aws-lc-rs` プロバイダだけで、rustls はこれを自動で選びます。アプリケーション側で別のプロバイダ（`ring` など）も有効にしている場合は、`Fireql::new` の前に `rustls::crypto::CryptoProvider::install_default` を呼んでください。
+
 ### FireqlValue による型付きアクセス
 
 ライブラリ利用時は結果が `FireqlValue` 型で返され、Firestore 固有の型情報がそのまま保持されます。
@@ -88,6 +92,7 @@ match output {
                     FireqlValue::Bytes(b) => println!("  {field}: bytes(len={})", b.len()),
                     FireqlValue::Array(arr) => println!("  {field}: array(len={})", arr.len()),
                     FireqlValue::Map(map) => println!("  {field}: map(len={})", map.len()),
+                    _ => {}
                 }
             }
         }
@@ -100,6 +105,7 @@ match output {
             println!("{key}: {value:?}");
         }
     }
+    _ => {}
 }
 ```
 

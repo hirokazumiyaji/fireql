@@ -62,6 +62,10 @@ let output = fireql.execute("SELECT * FROM users LIMIT 5").await?;
 println!("{}", serde_json::to_string_pretty(&output)?);
 ```
 
+`FireqlOutput`, `FireqlValue`, `FireqlStream` and `FireqlError` are `#[non_exhaustive]`, so `match` expressions need a wildcard arm.
+
+`Fireql::new` does not install a process-wide rustls `CryptoProvider`. fireql only enables the `aws-lc-rs` provider, which rustls picks automatically; if your application also enables another provider (e.g. `ring`), call `rustls::crypto::CryptoProvider::install_default` before `Fireql::new`.
+
 ### Typed Access with FireqlValue
 
 When used as a library, results are returned as `FireqlValue` types, preserving Firestore-specific type information.
@@ -88,6 +92,7 @@ match output {
                     FireqlValue::Bytes(b) => println!("  {field}: bytes(len={})", b.len()),
                     FireqlValue::Array(arr) => println!("  {field}: array(len={})", arr.len()),
                     FireqlValue::Map(map) => println!("  {field}: map(len={})", map.len()),
+                    _ => {}
                 }
             }
         }
@@ -100,6 +105,7 @@ match output {
             println!("{key}: {value:?}");
         }
     }
+    _ => {}
 }
 ```
 
