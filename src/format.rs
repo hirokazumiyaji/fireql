@@ -5,7 +5,7 @@ use futures::StreamExt;
 use std::collections::BTreeMap;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
     #[default]
     Json,

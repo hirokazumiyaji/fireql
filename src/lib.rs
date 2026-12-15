@@ -1,6 +1,6 @@
 mod error;
 mod executor;
-pub mod format;
+mod format;
 pub(crate) mod joiner;
 mod output;
 mod planner;
@@ -10,7 +10,6 @@ mod value;
 pub use error::{FireqlError, Result};
 pub use format::{write_csv_rows, write_csv_rows_stream, write_json_rows_stream, Format};
 pub use output::{DocOutput, FireqlOutput, FireqlStream};
-pub use sql::parse_collection_relative_path;
 pub use value::FireqlValue;
 
 use firestore::{FirestoreDb, FirestoreDbOptions};
