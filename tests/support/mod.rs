@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use fireql::{Fireql, FireqlConfig};
-use firestore::{FirestoreDb, FirestoreDbOptions};
+use firestore::{FirestoreDb, FirestoreDbOptions, FirestoreResult};
 use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,32 +19,19 @@ pub fn project_id() -> String {
         .unwrap_or_else(|_| "fireql-emulator".to_string())
 }
 
-pub fn should_skip() -> bool {
-    env::var("FIRESTORE_EMULATOR_HOST").is_err()
+/// Returns `None` only when no emulator is configured; setup failures after that must fail the test.
+pub fn emulator_project_id() -> Option<String> {
+    if env::var("FIRESTORE_EMULATOR_HOST").is_err() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return None;
+    }
+    Some(project_id())
 }
 
-pub async fn open_db(project_id: &str) -> Option<FirestoreDb> {
-    match FirestoreDb::with_options(FirestoreDbOptions::new(project_id.to_string())).await {
-        Ok(db) => Some(db),
-        Err(err) => {
-            let emulator_host =
-                env::var("FIRESTORE_EMULATOR_HOST").unwrap_or_else(|_| "<not set>".to_string());
-            eprintln!(
-                "skip emulator test: failed to create FirestoreDb for project '{project_id}' with FIRESTORE_EMULATOR_HOST='{emulator_host}': {err}"
-            );
-            None
-        }
-    }
+pub async fn open_db(project_id: &str) -> FirestoreResult<FirestoreDb> {
+    FirestoreDb::with_options(FirestoreDbOptions::new(project_id.to_string())).await
 }
 
-pub async fn open_fireql(project_id: &str) -> Option<Fireql> {
-    match Fireql::new(FireqlConfig::new(project_id)).await {
-        Ok(fireql) => Some(fireql),
-        Err(err) => {
-            eprintln!(
-                "skip emulator test: failed to create Fireql for project '{project_id}': {err}"
-            );
-            None
-        }
-    }
+pub async fn open_fireql(project_id: &str) -> fireql::Result<Fireql> {
+    Fireql::new(FireqlConfig::new(project_id)).await
 }

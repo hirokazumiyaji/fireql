@@ -56,7 +56,7 @@ fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" -
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)
-- Service account JSON (`--credentials /path/to/key.json`)
+- Credentials JSON file (`--credentials /path/to/credentials.json`): `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`
 
 When an emulator is targeted (`FIRESTORE_EMULATOR_HOST` or `FireqlConfig::with_emulator_host`), configured credentials (`--credentials`, `with_credentials_*`, `with_authorized_user`, `with_access_token`) are ignored and a stub token is sent instead, so real credentials never go over the emulator's plain HTTP connection.
 
@@ -94,7 +94,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 
 The CLI supports `--format json|csv|table`.
 
-> In CSV output, string cells starting with `=` `+` `-` `@` are prefixed with `'` to prevent formula execution (CSV injection) in spreadsheet apps.
+> In CSV output, string and reference cells starting with `=` `+` `-` `@`, TAB, or CR are prefixed with `'` to prevent formula execution (CSV injection) in spreadsheet apps.
 
 All values are serialized with a `_firestore_type` tag, including primitive types (null, bool, int, double, string).
 
@@ -139,7 +139,7 @@ CI (`.github/workflows/ci.yml`) starts the emulator and runs `cargo test --all`.
 1. Install the toolchain (optional but recommended):
 
 ```bash
-mise install   # Rust + Java (Temurin 21). The emulator needs a JVM.
+mise install   # Rust + Java (Temurin 25). The emulator needs a JVM.
 ```
 
 2. Start the Firestore emulator:

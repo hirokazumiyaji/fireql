@@ -56,7 +56,7 @@ fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" -
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
 
 Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
 
@@ -94,7 +94,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 
 CLI では `--format json|csv|table` で出力形式を選択できます。
 
-> CSV 出力では、`=` `+` `-` `@` などで始まる文字列セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
+> CSV 出力では、`=` `+` `-` `@`・TAB・CR で始まる文字列セルと参照セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
 
 すべての値は `_firestore_type` タグ付きで JSON 出力されます。プリミティブ型（null, bool, int, double, string）も同様です。
 
@@ -139,7 +139,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:

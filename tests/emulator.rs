@@ -3,7 +3,7 @@ mod support;
 use fireql::{DocOutput, FireqlError, FireqlOutput, FireqlStream, FireqlValue};
 use futures::TryStreamExt;
 use serde_json::json;
-use support::{open_db, open_fireql, project_id, should_skip, unique_suffix};
+use support::{emulator_project_id, open_db, open_fireql, unique_suffix};
 
 async fn create_test_doc(
     db: &firestore::FirestoreDb,
@@ -43,20 +43,11 @@ async fn create_test_doc_at(
 
 #[tokio::test]
 async fn emulator_select_update_delete() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_users_{}", unique_suffix());
     let doc_id = "user1";
@@ -101,20 +92,11 @@ async fn emulator_select_update_delete() -> Result<(), Box<dyn std::error::Error
 
 #[tokio::test]
 async fn emulator_update_order_by_limit() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_update_limit_{}", unique_suffix());
 
@@ -188,20 +170,11 @@ async fn emulator_update_order_by_limit() -> Result<(), Box<dyn std::error::Erro
 
 #[tokio::test]
 async fn emulator_insert_select_auto_id_copy() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let source = format!("fireql_insert_source_{suffix}");
@@ -257,20 +230,11 @@ async fn emulator_insert_select_auto_id_copy() -> Result<(), Box<dyn std::error:
 #[tokio::test]
 async fn emulator_insert_select_preserves_id_when_name_column_is_used(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let source = format!("fireql_insert_named_source_{suffix}");
@@ -313,20 +277,11 @@ async fn emulator_insert_select_preserves_id_when_name_column_is_used(
 #[tokio::test]
 async fn emulator_insert_select_empty_source_reports_zero() -> Result<(), Box<dyn std::error::Error>>
 {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let source = format!("fireql_insert_empty_source_{suffix}");
@@ -349,20 +304,11 @@ async fn emulator_insert_select_empty_source_reports_zero() -> Result<(), Box<dy
 
 #[tokio::test]
 async fn emulator_collection_group_select() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let parent_collection = format!("fireql_parents_{}", unique_suffix());
     let parent_id = "parent1";
@@ -401,20 +347,11 @@ async fn emulator_collection_group_select() -> Result<(), Box<dyn std::error::Er
 
 #[tokio::test]
 async fn emulator_collection_subcollection_queries() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let parents_col = format!("fireql_scoped_parents_{}", unique_suffix());
     let users_col = format!("fireql_scoped_users_{}", unique_suffix());
@@ -541,20 +478,11 @@ async fn emulator_collection_subcollection_queries() -> Result<(), Box<dyn std::
 #[tokio::test]
 async fn emulator_inner_join_subcollection_right_document_name(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let parents_col = format!("fireql_namejoin_parents_{}", unique_suffix());
     let users_col = format!("fireql_namejoin_users_{}", unique_suffix());
@@ -603,20 +531,11 @@ async fn emulator_inner_join_subcollection_right_document_name(
 
 #[tokio::test]
 async fn emulator_inner_join() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let users_col = format!("fireql_join_users_{suffix}");
@@ -666,20 +585,11 @@ async fn emulator_inner_join() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::test]
 async fn emulator_execute_stream_streams_select_rows() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let users_col = format!("fireql_stream_users_{suffix}");
@@ -727,20 +637,11 @@ async fn emulator_execute_stream_streams_select_rows() -> Result<(), Box<dyn std
 #[tokio::test]
 async fn emulator_execute_stream_completes_joined_select() -> Result<(), Box<dyn std::error::Error>>
 {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let users_col = format!("fireql_stream_join_users_{suffix}");
@@ -771,20 +672,11 @@ async fn emulator_execute_stream_completes_joined_select() -> Result<(), Box<dyn
 
 #[tokio::test]
 async fn emulator_left_join() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let users_col = format!("fireql_ljoin_users_{suffix}");
@@ -824,20 +716,11 @@ async fn emulator_left_join() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::test]
 async fn emulator_chained_join_on_prior_right_document_name(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let suffix = unique_suffix();
     let users_col = format!("fireql_cjoin_users_{suffix}");
@@ -922,20 +805,11 @@ async fn emulator_chained_join_on_prior_right_document_name(
 
 #[tokio::test]
 async fn emulator_or_independent_in_filters() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_or_in_{}", unique_suffix());
     for (id, status, role) in [
@@ -970,20 +844,11 @@ async fn emulator_or_independent_in_filters() -> Result<(), Box<dyn std::error::
 
 #[tokio::test]
 async fn emulator_or_in_and_array_contains_any() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_or_mixed_{}", unique_suffix());
     for (id, status, tags) in [
@@ -1021,20 +886,11 @@ async fn emulator_or_in_and_array_contains_any() -> Result<(), Box<dyn std::erro
 #[tokio::test]
 async fn emulator_or_with_not_in_is_rejected_by_firestore() -> Result<(), Box<dyn std::error::Error>>
 {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_or_notin_{}", unique_suffix());
     create_test_doc(
@@ -1068,16 +924,10 @@ async fn emulator_or_with_not_in_is_rejected_by_firestore() -> Result<(), Box<dy
 #[tokio::test]
 async fn emulator_rejects_multiple_in_within_same_branch() -> Result<(), Box<dyn std::error::Error>>
 {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
     };
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_or_reject_{}", unique_suffix());
     // Two IN filters in one conjunction exceed Firestore's per-branch limit
@@ -1097,20 +947,11 @@ async fn emulator_rejects_multiple_in_within_same_branch() -> Result<(), Box<dyn
 
 #[tokio::test]
 async fn emulator_aggregation_count_sum_avg() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
-    let db = match open_db(&project_id).await {
-        Some(db) => db,
-        None => return Ok(()),
     };
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
 
     let collection = format!("fireql_agg_{}", unique_suffix());
     create_test_doc(
