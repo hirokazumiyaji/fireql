@@ -26,7 +26,7 @@ name = "e2e_seed"
 required-features = ["emulator-seed"]
 
 [dependencies]
-firestore = { version = "0.67", default-features = false, features = ["tls-webpki-roots"] }
+firestore = { version = "0.68", default-features = false, features = ["tls-webpki-roots"] }
 gcloud-sdk = { version = "0.34", default-features = false, features = ["tls-webpki-roots", "google-firestore-v1"] }
 sqlparser = "0.64"
 serde = { version = "1.0", features = ["derive"] }
