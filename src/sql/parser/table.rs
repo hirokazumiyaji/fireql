@@ -101,13 +101,17 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
             alias,
             args,
             sample,
+            with_hints,
             ..
         } => {
-            if sample.is_some() {
-                return Err(FireqlError::Unsupported(
-                    "TABLESAMPLE is not supported".to_string(),
-                ));
-            }
+            super::reject_unsupported_clauses(&[
+                (sample.is_some(), "TABLESAMPLE"),
+                (!with_hints.is_empty(), "Table hints"),
+                (
+                    alias.as_ref().is_some_and(|a| !a.columns.is_empty()),
+                    "Table alias column list",
+                ),
+            ])?;
             if let Some(tfa) = args {
                 let func_name = object_name_to_string(name);
                 if func_name.eq_ignore_ascii_case("collection_group") {

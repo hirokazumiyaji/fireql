@@ -935,6 +935,107 @@ fn select_for_update_is_rejected() {
     assert!(matches!(err, FireqlError::Unsupported(_)));
 }
 
+fn assert_unsupported(sql: &str) {
+    let err = parse_sql(sql).unwrap_err();
+    assert!(
+        matches!(err, FireqlError::Unsupported(_)),
+        "{sql}: got {err:?}"
+    );
+}
+
+#[test]
+fn limit_by_is_rejected() {
+    assert_unsupported("SELECT * FROM users LIMIT 5 BY team");
+}
+
+#[test]
+fn order_by_nulls_first_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age NULLS FIRST");
+    assert_unsupported("SELECT * FROM users ORDER BY age DESC NULLS LAST");
+}
+
+#[test]
+fn order_by_with_fill_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age WITH FILL");
+}
+
+#[test]
+fn order_by_interpolate_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age WITH FILL INTERPOLATE (a AS a + 1)");
+}
+
+#[test]
+fn wildcard_except_is_rejected() {
+    assert_unsupported("SELECT * EXCEPT (age) FROM users");
+}
+
+#[test]
+fn wildcard_replace_is_rejected() {
+    assert_unsupported("SELECT * REPLACE (age AS years) FROM users");
+}
+
+#[test]
+fn qualified_wildcard_is_rejected() {
+    assert_unsupported("SELECT o.* FROM users u INNER JOIN orders o ON u.__name__ = o.user_id");
+}
+
+#[test]
+fn aggregate_order_by_is_rejected() {
+    assert_unsupported("SELECT SUM(age ORDER BY name) FROM users");
+}
+
+#[test]
+fn aggregate_limit_is_rejected() {
+    assert_unsupported("SELECT SUM(age LIMIT 1) FROM users");
+}
+
+#[test]
+fn aggregate_within_group_is_rejected() {
+    assert_unsupported("SELECT SUM(age) WITHIN GROUP (ORDER BY name) FROM users");
+}
+
+#[test]
+fn value_function_distinct_is_rejected() {
+    assert_unsupported("SELECT * FROM users WHERE ts = timestamp(DISTINCT '2024-01-01T00:00:00Z')");
+}
+
+#[test]
+fn value_function_over_is_rejected() {
+    assert_unsupported("SELECT * FROM users WHERE owner = ref('users/a') OVER ()");
+}
+
+#[test]
+fn table_alias_columns_are_rejected() {
+    assert_unsupported("SELECT * FROM users AS u(a, b)");
+}
+
+#[test]
+fn table_hints_are_rejected() {
+    assert_unsupported("SELECT * FROM users WITH (NOLOCK)");
+}
+
+#[test]
+fn empty_projection_is_rejected() {
+    assert_unsupported("SELECT FROM users");
+}
+
+#[test]
+fn quoted_current_timestamp_identifier_is_not_keyword() {
+    assert_unsupported("SELECT * FROM users WHERE ts = \"CURRENT_TIMESTAMP\"");
+}
+
+#[test]
+fn select_all_is_accepted() {
+    let stmt = parse_sql("SELECT ALL name FROM users").unwrap();
+    match stmt {
+        StatementAst::Select(select) => assert!(matches!(
+            select.projection,
+            SelectProjection::Fields(ref fields) if fields == &["name"]
+        )),
+        _ => panic!("expected select"),
+    }
+}
+
 fn parse_where(sql: &str) -> Result<FilterExpr> {
     match parse_sql(sql)? {
         StatementAst::Select(select) => Ok(select.filter.expect("filter")),
