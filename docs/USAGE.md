@@ -176,8 +176,9 @@ Map keys and document fields are serialized in sorted key order, so JSON output 
 - `SELECT * FROM <collection>`
 - `SELECT field1, field2 FROM <collection>`
 - `FROM collection('relative-path')` — path relative to `documents`, odd number of segments ending in a collection ID (e.g. `posts`, `users/user1/posts`). `collection('posts')` is equivalent to top-level `posts`.
-- `FROM collection_group('name')` supported
+- `FROM collection_group('name')` supported (`name` is a collection ID without `/`)
 - `WHERE` / `ORDER BY` / `LIMIT`
+- Double-quoted identifiers are a single field-path segment: `"first-name"` reads the field `first-name`, and `"a.b"` reads a top-level field named `a.b` (while `a.b` reads the nested field `b` of map `a`)
 
 ### UPDATE / DELETE
 
@@ -232,7 +233,7 @@ Only string / integer / boolean / document ID values can be used as join keys. N
 - `timestamp('RFC3339')` e.g. `timestamp('2024-01-01T00:00:00Z')`, `timestamp('2025-01-01T00:00:00+09:00')`
 - `CURRENT_TIMESTAMP` (or `current_timestamp()`)
 
-> `ref('collection/doc')` is expanded at runtime using the project/database `documents` path.
+> `ref('collection/doc')` is expanded at runtime using the project/database `documents` path. A relative path must have an even number of non-empty segments and no leading `/`.
 > These value functions can be used in both `WHERE` conditions and `UPDATE SET` values.
 > `CURRENT_TIMESTAMP` is converted to serverTimestamp in `UPDATE SET`, and treated as the current client-side timestamp elsewhere.
 

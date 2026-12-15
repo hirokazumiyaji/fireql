@@ -270,4 +270,23 @@ mod tests {
             Some(&integer_value(30))
         );
     }
+
+    #[test]
+    fn insert_select_parts_keep_quoted_segments_whole() {
+        let doc = document(
+            "projects/p/databases/(default)/documents/users/u1",
+            vec![("first-name", string_value("Alice"))],
+        );
+        let columns = vec!["`a.b`".to_string()];
+        let source_fields = vec!["`first-name`".to_string()];
+
+        let parts = build_insert_select_parts(
+            doc,
+            Some(&columns),
+            &SelectProjection::Fields(source_fields),
+        )
+        .expect("parts");
+
+        assert_eq!(parts.fields.get("a.b"), Some(&string_value("Alice")));
+    }
 }

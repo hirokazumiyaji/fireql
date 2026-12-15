@@ -176,8 +176,9 @@ match output {
 - `SELECT * FROM <collection>`
 - `SELECT field1, field2 FROM <collection>`
 - `FROM collection('相対パス')` — `documents` からの相対パスで、末尾がコレクション ID になる奇数セグメント（例: `posts`、`users/user1/posts`）。`collection('posts')` はトップレベル `posts` と同じ。
-- `FROM collection_group('name')` に対応
+- `FROM collection_group('name')` に対応（`name` は `/` を含まないコレクション ID）
 - `WHERE` / `ORDER BY` / `LIMIT`
+- ダブルクォートで囲んだ識別子は 1 つのフィールドパスのセグメントとして扱う。`"first-name"` はフィールド `first-name` を、`"a.b"` はトップレベルのフィールド `a.b` を読む（`a.b` はマップ `a` の中のフィールド `b` を読む）
 
 ### UPDATE / DELETE
 
@@ -232,7 +233,7 @@ SELECT * FROM users u INNER JOIN orders o ON u.__name__ = o.user_id
 - `timestamp('RFC3339')` 例: `timestamp('2024-01-01T00:00:00Z')`, `timestamp('2025-01-01T00:00:00+09:00')`
 - `CURRENT_TIMESTAMP`（または `current_timestamp()`）
 
-> `ref('collection/doc')` は実行時のプロジェクト/DB の `documents` パスに展開されます。
+> `ref('collection/doc')` は実行時のプロジェクト/DB の `documents` パスに展開されます。相対パスは、空でないセグメントが偶数個で、先頭に `/` を付けません。
 > これらの値関数は `WHERE` だけでなく `UPDATE SET` の値にも使えます。
 > `CURRENT_TIMESTAMP` は `UPDATE SET` では serverTimestamp に変換され、それ以外では実行時の現在時刻として扱われます。
 

@@ -93,6 +93,45 @@ async fn emulator_select_update_delete() -> Result<(), Box<dyn std::error::Error
 }
 
 #[tokio::test]
+async fn emulator_quoted_field_names_are_single_segments() -> Result<(), Box<dyn std::error::Error>>
+{
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
+    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
+
+    let collection = format!("fireql_quoted_{}", unique_suffix());
+    let data = json!({ "first-name": "Alice", "a.b": 1, "a": { "b": 2 } });
+    create_test_doc(&db, &collection, "u1", &data).await?;
+
+    let update_sql =
+        format!("UPDATE {collection} u SET u.\"a.b\" = 3 WHERE \"first-name\" = 'Alice'");
+    match fireql.execute(&update_sql).await? {
+        FireqlOutput::Affected { affected } => assert_eq!(affected, 1),
+        _ => panic!("expected affected"),
+    }
+
+    let sql = format!(
+        "SELECT \"first-name\", \"a.b\" FROM {collection} WHERE \"first-name\" = 'Alice' AND \"a.b\" = 3 ORDER BY \"a.b\""
+    );
+    match fireql.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].data.get("first-name"),
+                Some(&FireqlValue::String("Alice".into()))
+            );
+            assert_eq!(rows[0].data.get("a.b"), Some(&FireqlValue::Integer(3)));
+            assert!(!rows[0].data.contains_key("a"));
+        }
+        _ => panic!("expected rows"),
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_alias_qualified_fields_address_top_level_fields(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some(project_id) = emulator_project_id() else {
