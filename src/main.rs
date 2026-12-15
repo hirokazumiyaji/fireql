@@ -32,11 +32,29 @@ struct Cli {
     #[arg(long)]
     pretty: bool,
 
-    #[arg(long, value_enum, default_value_t = fireql::Format::Json)]
-    format: fireql::Format,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+    format: OutputFormat,
 
     #[arg(long, default_value_t = NonZeroUsize::MIN)]
     batch_parallelism: NonZeroUsize,
+}
+
+// Keeps clap out of the library's public API.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum OutputFormat {
+    Json,
+    Csv,
+    Table,
+}
+
+impl From<OutputFormat> for Format {
+    fn from(format: OutputFormat) -> Self {
+        match format {
+            OutputFormat::Json => Format::Json,
+            OutputFormat::Csv => Format::Csv,
+            OutputFormat::Table => Format::Table,
+        }
+    }
 }
 
 #[tokio::main]
@@ -94,7 +112,7 @@ async fn run() -> Result<(), FireqlError> {
     // needs the full field union, so it buffers once before rendering.
     let mut stdout = io::stdout().lock();
     match fireql.execute_stream(&sql).await? {
-        FireqlStream::Rows(rows) => match cli.format {
+        FireqlStream::Rows(rows) => match Format::from(cli.format) {
             Format::Csv => write_csv_rows_stream(rows, &mut stdout).await?,
             Format::Json => {
                 write_json_rows_stream(rows, &mut stdout, cli.pretty).await?;
@@ -111,7 +129,7 @@ async fn run() -> Result<(), FireqlError> {
             }
         },
         FireqlStream::Completed(output) => {
-            write_completed_output(cli.format, output, cli.pretty, &mut stdout)?;
+            write_completed_output(cli.format.into(), output, cli.pretty, &mut stdout)?;
         }
     }
     stdout.flush()?;
@@ -228,7 +246,7 @@ mod tests {
     fn cli_default_format_is_json() {
         let cli = Cli::try_parse_from(["fireql", "--project-id", "p", "--sql", "SELECT * FROM c"])
             .unwrap();
-        assert_eq!(cli.format, Format::Json);
+        assert_eq!(Format::from(cli.format), Format::Json);
     }
 
     #[test]
@@ -243,7 +261,7 @@ mod tests {
             "SELECT * FROM c",
         ])
         .unwrap();
-        assert_eq!(cli.format, Format::Csv);
+        assert_eq!(Format::from(cli.format), Format::Csv);
     }
 
     #[test]
@@ -258,7 +276,7 @@ mod tests {
             "SELECT * FROM c",
         ])
         .unwrap();
-        assert_eq!(cli.format, Format::Table);
+        assert_eq!(Format::from(cli.format), Format::Table);
     }
 
     #[test]

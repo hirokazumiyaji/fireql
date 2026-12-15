@@ -72,18 +72,20 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let mut total_documents = 0;
     for collection in &fixture.collections {
-        let (collection_id, parent_path) =
-            fireql::parse_collection_relative_path(&collection.path).map_err(|e| format!("{e}"))?;
-        let parent = match parent_path {
-            Some(pp) => format!("{}/{pp}", db.get_documents_path()),
-            None => db.get_documents_path().clone(),
+        // Fixture paths are trusted, so the SQL-side validation is unnecessary here.
+        let (parent, collection_id) = match collection.path.rsplit_once('/') {
+            Some((parent_path, collection_id)) => (
+                format!("{}/{parent_path}", db.get_documents_path()),
+                collection_id,
+            ),
+            None => (db.get_documents_path().clone(), collection.path.as_str()),
         };
         for document in &collection.documents {
             // Without a mask or precondition, update creates the document or replaces it entirely.
             let _: Value = db
                 .fluent()
                 .update()
-                .in_col(&collection_id)
+                .in_col(collection_id)
                 .document_id(&document.id)
                 .parent(&parent)
                 .object(&document.data)
