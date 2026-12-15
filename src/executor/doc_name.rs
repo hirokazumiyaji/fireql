@@ -27,7 +27,7 @@ pub(super) fn doc_to_output(doc: gcloud_sdk::google::firestore::v1::Document) ->
     Ok(DocOutput {
         id: parts.id.to_string(),
         path: parts.path.to_string(),
-        data: FireqlValue::from_document_fields(doc.fields),
+        data: FireqlValue::from_document_fields(doc.fields)?,
     })
 }
 

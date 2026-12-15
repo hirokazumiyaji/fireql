@@ -1,6 +1,28 @@
+//! Query Google Cloud Firestore with SQL.
+//!
+//! Build a [`FireqlConfig`], connect with [`Fireql::new`], then run statements
+//! with [`Fireql::execute`] or stream SELECT rows with [`Fireql::execute_stream`].
+//! Results can be rendered with [`Format`] or the `write_*` helpers.
+//!
+//! ```no_run
+//! # async fn run() -> fireql::Result<()> {
+//! use fireql::{Fireql, FireqlConfig, FireqlOutput};
+//!
+//! let fireql = Fireql::new(FireqlConfig::new("my-project")).await?;
+//! if let FireqlOutput::Rows(rows) = fireql.execute("SELECT * FROM users LIMIT 5").await? {
+//!     for row in rows {
+//!         println!("{}: {:?}", row.id, row.data);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! See `docs/USAGE.md` in the repository for the supported SQL.
+
 mod error;
 mod executor;
-pub mod format;
+mod format;
 pub(crate) mod joiner;
 mod output;
 mod planner;
@@ -10,7 +32,6 @@ mod value;
 pub use error::{FireqlError, Result};
 pub use format::{write_csv_rows, write_csv_rows_stream, write_json_rows_stream, Format};
 pub use output::{DocOutput, FireqlOutput, FireqlStream};
-pub use sql::parse_collection_relative_path;
 pub use value::FireqlValue;
 
 use firestore::{FirestoreDb, FirestoreDbOptions};
@@ -21,7 +42,7 @@ use gcloud_sdk::google_cloud_auth::credentials::{
 use gcloud_sdk::google_cloud_auth::errors::CredentialsError;
 use http::header::{HeaderValue, AUTHORIZATION};
 use http::{Extensions, HeaderMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(crate) enum CredentialSource {
     FilePath(PathBuf),
@@ -102,6 +123,15 @@ fn credentials_from_json(json: &str) -> Result<Credentials> {
     credentials.map_err(|err| FireqlError::InvalidConfig(err.to_string()))
 }
 
+fn credentials_from_file(path: &Path) -> Result<Credentials> {
+    credentials_from_json(&std::fs::read_to_string(path)?)
+}
+
+/// Connection settings for [`Fireql::new`].
+///
+/// Without explicit credentials, Application Default Credentials are used.
+/// When several credential builders are called, the last one wins.
+#[derive(Debug)]
 pub struct FireqlConfig {
     project_id: String,
     database_id: Option<String>,
@@ -111,6 +141,8 @@ pub struct FireqlConfig {
 }
 
 impl FireqlConfig {
+    /// Creates a config for the Firestore project `project_id`, using the
+    /// `(default)` database and Application Default Credentials.
     pub fn new(project_id: impl Into<String>) -> Self {
         Self {
             project_id: project_id.into(),
@@ -121,21 +153,33 @@ impl FireqlConfig {
         }
     }
 
+    /// Targets the named database instead of `(default)`.
+    #[must_use]
     pub fn with_database_id(mut self, database_id: impl Into<String>) -> Self {
         self.database_id = Some(database_id.into());
         self
     }
 
+    /// Authenticates with the credentials JSON file at `path`.
+    #[must_use]
     pub fn with_credentials_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.credentials_source = Some(CredentialSource::FilePath(path.into()));
         self
     }
 
+    /// Authenticates with credentials given as a JSON string (service account,
+    /// authorized user, impersonated service account or external account).
+    ///
+    /// The JSON is validated by [`Fireql::new`], not here.
+    #[must_use]
     pub fn with_credentials_json(mut self, json: impl Into<String>) -> Self {
         self.credentials_source = Some(CredentialSource::Json(json.into()));
         self
     }
 
+    /// Authenticates as an OAuth user from a client id, client secret and
+    /// refresh token.
+    #[must_use]
     pub fn with_authorized_user(
         self,
         client_id: impl Into<String>,
@@ -155,6 +199,7 @@ impl FireqlConfig {
     ///
     /// Token refresh and expiry handling are the caller's responsibility; expired tokens
     /// surface as Firestore authentication errors.
+    #[must_use]
     pub fn with_access_token(mut self, token: impl Into<String>) -> Self {
         self.credentials_source = Some(CredentialSource::AccessToken(token.into()));
         self
@@ -164,14 +209,18 @@ impl FireqlConfig {
     /// URL) instead of the production API.
     ///
     /// Callers do not need to set `FIRESTORE_EMULATOR_HOST`, so the endpoint can
-    /// change per connection without mutating the process environment. Unless
-    /// credentials are configured explicitly, a stub token is used because the
-    /// emulator does not authenticate requests.
+    /// change per connection without mutating the process environment. When an
+    /// emulator is targeted (by this option or `FIRESTORE_EMULATOR_HOST`), any
+    /// configured credentials are ignored and a stub token is sent instead.
+    #[must_use]
     pub fn with_emulator_host(mut self, host: impl Into<String>) -> Self {
         self.emulator_host = Some(host.into());
         self
     }
 
+    /// Sets how many write batches INSERT SELECT, UPDATE and DELETE commit
+    /// concurrently. Defaults to 1; `0` is treated as 1.
+    #[must_use]
     pub fn with_batch_parallelism(mut self, parallelism: usize) -> Self {
         self.batch_parallelism = parallelism.max(1);
         self
@@ -186,45 +235,61 @@ fn emulator_api_url(host: &str) -> String {
     }
 }
 
+/// A Firestore connection that executes SQL statements.
+#[derive(Debug)]
 pub struct Fireql {
     db: FirestoreDb,
     batch_parallelism: usize,
 }
 
 impl Fireql {
+    /// Connects to Firestore using `config`.
+    ///
+    /// This does not install a process-wide rustls `CryptoProvider`. fireql's
+    /// dependencies enable only the `aws-lc-rs` provider, which rustls selects
+    /// automatically; an application that also enables another provider must
+    /// call `CryptoProvider::install_default` itself before calling this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FireqlError::InvalidConfig`] for malformed credentials,
+    /// [`FireqlError::Io`] when the credentials file cannot be read, and
+    /// [`FireqlError::Firestore`] when the client cannot be created.
     pub async fn new(config: FireqlConfig) -> Result<Self> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
         let mut options = FirestoreDbOptions::new(config.project_id);
         if let Some(database_id) = config.database_id {
             options = options.with_database_id(database_id);
         }
-        if let Some(host) = config.emulator_host.as_deref() {
-            options = options.with_firebase_api_url(emulator_api_url(host));
-        }
+        let emulator_host = config
+            .emulator_host
+            .or_else(|| std::env::var("FIRESTORE_EMULATOR_HOST").ok());
 
-        let db = match config.credentials_source {
-            Some(CredentialSource::FilePath(path)) => {
-                FirestoreDb::with_options_service_account_key_file(options, path).await?
+        // The emulator is reached over plain HTTP and does not authenticate, so
+        // real credentials must never be sent to it (#118).
+        let db = if let Some(host) = emulator_host {
+            options = options.with_firebase_api_url(emulator_api_url(&host));
+            FirestoreDb::with_options_auth(
+                options,
+                Credentials::from(StaticBearerCredentials::new("owner")?),
+            )
+            .await?
+        } else {
+            match config.credentials_source {
+                Some(CredentialSource::FilePath(path)) => {
+                    FirestoreDb::with_options_auth(options, credentials_from_file(&path)?).await?
+                }
+                Some(CredentialSource::Json(json)) => {
+                    FirestoreDb::with_options_auth(options, credentials_from_json(&json)?).await?
+                }
+                Some(CredentialSource::AccessToken(token)) => {
+                    FirestoreDb::with_options_auth(
+                        options,
+                        Credentials::from(StaticBearerCredentials::new(&token)?),
+                    )
+                    .await?
+                }
+                None => FirestoreDb::with_options(options).await?,
             }
-            Some(CredentialSource::Json(json)) => {
-                FirestoreDb::with_options_auth(options, credentials_from_json(&json)?).await?
-            }
-            Some(CredentialSource::AccessToken(token)) => {
-                FirestoreDb::with_options_auth(
-                    options,
-                    Credentials::from(StaticBearerCredentials::new(&token)?),
-                )
-                .await?
-            }
-            None if config.emulator_host.is_some() => {
-                FirestoreDb::with_options_auth(
-                    options,
-                    Credentials::from(StaticBearerCredentials::new("owner")?),
-                )
-                .await?
-            }
-            None => FirestoreDb::with_options(options).await?,
         };
 
         Ok(Self {
@@ -233,6 +298,13 @@ impl Fireql {
         })
     }
 
+    /// Executes a single SQL statement and returns its whole output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the SQL cannot be parsed or is unsupported, when
+    /// Firestore rejects a request, or [`FireqlError::PartialFailure`] when any
+    /// document write of INSERT SELECT, UPDATE or DELETE fails.
     pub async fn execute(&self, sql: &str) -> Result<FireqlOutput> {
         let stmt = sql::parse_sql(sql)?;
         executor::execute(&self.db, stmt, self.batch_parallelism).await
@@ -244,6 +316,11 @@ impl Fireql {
     /// [`DocOutput`]s that avoids buffering the whole result set in memory.
     /// All other statement kinds (and SELECTs with JOIN or aggregation) return
     /// [`FireqlStream::Completed`] with the same output as [`Fireql::execute`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Fireql::execute`]. Errors that occur while
+    /// streaming are yielded as items of [`FireqlStream::Rows`].
     pub async fn execute_stream(&self, sql: &str) -> Result<FireqlStream<'_>> {
         let stmt = sql::parse_sql(sql)?;
         executor::execute_stream(&self.db, stmt, self.batch_parallelism).await
@@ -304,6 +381,14 @@ mod tests {
     }
 
     #[test]
+    fn config_debug_redacts_credentials() {
+        let config = FireqlConfig::new("my-project").with_access_token("secret-token");
+        let debug = format!("{config:?}");
+        assert!(debug.contains("my-project"), "got: {debug}");
+        assert!(!debug.contains("secret-token"), "got: {debug}");
+    }
+
+    #[test]
     fn with_authorized_user_builds_valid_json() {
         let config =
             FireqlConfig::new("my-project").with_authorized_user("cid", "csecret", "rtoken");
@@ -326,6 +411,13 @@ mod tests {
             config.credentials_source,
             Some(CredentialSource::Json(_))
         ));
+    }
+
+    #[test]
+    fn with_database_id_sets_database() {
+        assert!(FireqlConfig::new("my-project").database_id.is_none());
+        let config = FireqlConfig::new("my-project").with_database_id("secondary");
+        assert_eq!(config.database_id.as_deref(), Some("secondary"));
     }
 
     #[test]
@@ -382,6 +474,91 @@ mod tests {
         assert!(
             matches!(err, FireqlError::InvalidConfig(message) if message.contains("not-a-credential"))
         );
+    }
+
+    // Fireql::new connects eagerly, so the emulator endpoint must accept TCP.
+    fn local_emulator_config() -> (std::net::TcpListener, FireqlConfig) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        (
+            listener,
+            FireqlConfig::new("my-project").with_emulator_host(host),
+        )
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_credentials_path() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_credentials_path("/nonexistent/creds.json"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_credentials_json() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_credentials_json(r#"{"type":"not-a-credential"}"#))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_access_token() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_access_token("token\nwith\nnewlines"))
+            .await
+            .unwrap();
+    }
+
+    const AUTHORIZED_USER_JSON: &str = r#"{
+        "type": "authorized_user",
+        "client_id": "test-client-id",
+        "client_secret": "test-client-secret",
+        "refresh_token": "test-refresh-token"
+    }"#;
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_authorized_user() {
+        credentials_from_json(AUTHORIZED_USER_JSON).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_impersonated_service_account() {
+        let json = serde_json::json!({
+            "type": "impersonated_service_account",
+            "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com:generateAccessToken",
+            "source_credentials": serde_json::from_str::<serde_json::Value>(AUTHORIZED_USER_JSON).unwrap(),
+        });
+        credentials_from_json(&json.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_external_account() {
+        let json = serde_json::json!({
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "credential_source": { "file": "/nonexistent/subject-token" },
+        });
+        credentials_from_json(&json.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_file_accepts_non_service_account_files() {
+        let path =
+            std::env::temp_dir().join(format!("fireql-credentials-{}.json", std::process::id()));
+        std::fs::write(&path, AUTHORIZED_USER_JSON).unwrap();
+        let result = credentials_from_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn credentials_from_file_reports_missing_files() {
+        let err =
+            credentials_from_file(Path::new("/nonexistent/fireql-credentials.json")).unwrap_err();
+        assert!(matches!(err, FireqlError::Io(_)));
     }
 
     #[test]
