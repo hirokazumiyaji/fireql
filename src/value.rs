@@ -5,19 +5,38 @@ use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap};
 
+/// A Firestore field value.
+///
+/// `Reference` holds the full resource name of the referenced document.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum FireqlValue {
+    /// A null value.
     Null,
+    /// A boolean.
     Boolean(bool),
+    /// A 64-bit integer.
     Integer(i64),
+    /// A 64-bit floating point number.
     Double(f64),
+    /// A timestamp in UTC.
     Timestamp(chrono::DateTime<chrono::Utc>),
+    /// A UTF-8 string.
     String(String),
+    /// Raw bytes.
     Bytes(Vec<u8>),
+    /// A reference to another document, as its full resource name.
     Reference(String),
-    GeoPoint { latitude: f64, longitude: f64 },
+    /// A geographic point.
+    GeoPoint {
+        /// Latitude in degrees.
+        latitude: f64,
+        /// Longitude in degrees.
+        longitude: f64,
+    },
+    /// An array of values.
     Array(Vec<FireqlValue>),
+    /// A map of field names to values.
     Map(BTreeMap<String, FireqlValue>),
 }
 
@@ -72,6 +91,12 @@ impl FireqlValue {
             .collect()
     }
 
+    /// Renders the value as unquoted text, as used in CSV and table output.
+    ///
+    /// `Null` becomes an empty string, bytes are base64-encoded, timestamps use
+    /// RFC 3339, references become database-relative document paths, and geo
+    /// points, arrays and maps are rendered as JSON.
+    #[must_use]
     pub fn to_plain_string(&self) -> String {
         match self {
             Self::Null => String::new(),
