@@ -3,14 +3,19 @@
 use fireql::{Fireql, FireqlConfig};
 use firestore::{FirestoreDb, FirestoreDbOptions, FirestoreResult};
 use std::env;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+// The clock alone collides between parallel tests on platforms with microsecond resolution.
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn unique_suffix() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{nanos}")
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos}{seq:04}")
 }
 
 pub fn project_id() -> String {
