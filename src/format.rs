@@ -2,6 +2,7 @@ use crate::error::Result;
 use crate::output::{DocOutput, FireqlOutput};
 use crate::value::FireqlValue;
 use futures::StreamExt;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -33,9 +34,9 @@ fn format_json(output: &FireqlOutput, pretty: bool) -> Result<String> {
 fn collect_field_names(rows: &[DocOutput]) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for row in rows {
-        names.extend(row.data.keys().cloned());
+        names.extend(row.data.keys().map(String::as_str));
     }
-    names.into_iter().collect()
+    names.into_iter().map(str::to_string).collect()
 }
 
 /// CSV headers use only the first row's fields so rows can be written without
@@ -53,7 +54,7 @@ fn collect_field_names_first_row(rows: &[DocOutput]) -> Vec<String> {
     }
 }
 
-fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<String>) {
+fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<Cow<'_, str>>) {
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
     let values = keys.iter().map(|k| map[*k].to_plain_string()).collect();
@@ -67,15 +68,19 @@ fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<Str
 /// fireql-controlled leading characters, and base64 bytes stay unescaped to
 /// remain round-trippable: a leading '+' only yields a harmless `#NAME?` cell
 /// because the base64 alphabet cannot form an executable formula payload.
-fn escape_formula_cell(text: String) -> String {
+fn escape_formula_cell(text: Cow<'_, str>) -> Cow<'_, str> {
     match text.as_bytes().first() {
-        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r') => format!("'{text}"),
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r') => Cow::Owned(format!("'{text}")),
         _ => text,
     }
 }
 
-fn row_record(row: &DocOutput, field_names: &[String], escape_formulas: bool) -> Vec<String> {
-    let escape = |text: String| {
+fn row_cells<'a>(
+    row: &'a DocOutput,
+    field_names: &'a [String],
+    escape_formulas: bool,
+) -> impl Iterator<Item = Cow<'a, str>> {
+    let escape = move |text: Cow<'a, str>| {
         if escape_formulas {
             escape_formula_cell(text)
         } else {
@@ -83,36 +88,33 @@ fn row_record(row: &DocOutput, field_names: &[String], escape_formulas: bool) ->
         }
     };
 
-    let mut record = vec![escape(row.id.clone()), escape(row.path.clone())];
-    for field in field_names {
-        let cell = match row.data.get(field) {
-            Some(v @ (FireqlValue::String(_) | FireqlValue::Reference(_))) => {
-                escape(v.to_plain_string())
-            }
-            Some(v) => v.to_plain_string(),
-            None => String::new(),
-        };
-        record.push(cell);
-    }
-    record
+    [
+        escape(Cow::Borrowed(&row.id)),
+        escape(Cow::Borrowed(&row.path)),
+    ]
+    .into_iter()
+    .chain(
+        field_names
+            .iter()
+            .map(move |field| match row.data.get(field) {
+                Some(v @ (FireqlValue::String(_) | FireqlValue::Reference(_))) => {
+                    escape(v.to_plain_string())
+                }
+                Some(v) => v.to_plain_string(),
+                None => Cow::Borrowed(""),
+            }),
+    )
 }
 
-fn build_row_data(
-    rows: &[DocOutput],
-    field_names: Vec<String>,
-    escape_formulas: bool,
-) -> (Vec<String>, Vec<Vec<String>>) {
-    // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
-    // keeps them outside CSV formula-injection rules, unlike document values.
-    let mut header = vec!["id".to_string(), "path".to_string()];
-    header.extend(field_names.iter().map(|f| format!("data.{f}")));
-
-    let data_rows: Vec<Vec<String>> = rows
-        .iter()
-        .map(|row| row_record(row, &field_names, escape_formulas))
-        .collect();
-
-    (header, data_rows)
+fn write_csv_row<W: std::io::Write>(
+    wtr: &mut csv::Writer<W>,
+    row: &DocOutput,
+    field_names: &[String],
+) -> Result<()> {
+    for cell in row_cells(row, field_names, true) {
+        wtr.write_field(cell.as_bytes())?;
+    }
+    Ok(wtr.write_record(None::<&[u8]>)?)
 }
 
 fn format_csv(output: &FireqlOutput) -> Result<String> {
@@ -124,25 +126,22 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
                 return Ok(String::new());
             }
             let field_names = collect_field_names_first_row(rows);
-            let (header, data_rows) = build_row_data(rows, field_names, true);
-            wtr.write_record(&header).map_err(csv_error)?;
-            for record in &data_rows {
-                wtr.write_record(record).map_err(csv_error)?;
+            wtr.write_record(row_header(&field_names))?;
+            for row in rows {
+                write_csv_row(&mut wtr, row, &field_names)?;
             }
         }
         FireqlOutput::Affected { affected } => {
-            wtr.write_record(["affected"]).map_err(csv_error)?;
-            wtr.write_record([affected.to_string()])
-                .map_err(csv_error)?;
+            wtr.write_record(["affected"])?;
+            wtr.write_record([affected.to_string()])?;
         }
         FireqlOutput::Aggregation(map) => {
             if map.is_empty() {
                 return Ok(String::new());
             }
             let (keys, values) = aggregation_row(map);
-            wtr.write_record(keys.iter().map(|k| k.as_str()))
-                .map_err(csv_error)?;
-            wtr.write_record(&values).map_err(csv_error)?;
+            wtr.write_record(keys.iter().map(|k| k.as_str()))?;
+            wtr.write_record(values.iter().map(|v| v.as_bytes()))?;
         }
     }
 
@@ -152,17 +151,13 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
     Ok(String::from_utf8(bytes).expect("CSV output is always valid UTF-8"))
 }
 
-fn csv_error(e: csv::Error) -> crate::error::FireqlError {
-    crate::error::FireqlError::Format(e.to_string())
-}
-
 /// Writes SELECT rows as CSV using the first row's field set as the header.
 /// Suitable for streaming: once the header is written, each subsequent row is
 /// written and flushed independently without a full-field union scan, so
 /// consumers observe rows as they are handed to the writer (#28, #55).
 pub fn write_csv_rows<W: std::io::Write>(
     rows: impl IntoIterator<Item = DocOutput>,
-    mut out: W,
+    out: W,
 ) -> Result<()> {
     let mut rows = rows.into_iter();
     let Some(first) = rows.next() else {
@@ -170,16 +165,13 @@ pub fn write_csv_rows<W: std::io::Write>(
     };
 
     let field_names = first_row_field_names(&first);
-    let header = csv_header(&field_names);
 
-    let mut wtr = csv::Writer::from_writer(&mut out);
-    wtr.write_record(&header).map_err(csv_error)?;
-    wtr.write_record(row_record(&first, &field_names, true))
-        .map_err(csv_error)?;
+    let mut wtr = csv::Writer::from_writer(out);
+    wtr.write_record(row_header(&field_names))?;
+    write_csv_row(&mut wtr, &first, &field_names)?;
     flush_csv(&mut wtr)?;
     for row in rows {
-        wtr.write_record(row_record(&row, &field_names, true))
-            .map_err(csv_error)?;
+        write_csv_row(&mut wtr, &row, &field_names)?;
         flush_csv(&mut wtr)?;
     }
     Ok(())
@@ -191,7 +183,7 @@ fn first_row_field_names(row: &DocOutput) -> Vec<String> {
     names
 }
 
-fn csv_header(field_names: &[String]) -> Vec<String> {
+fn row_header(field_names: &[String]) -> Vec<String> {
     // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
     // keeps them outside CSV formula-injection rules, unlike document values.
     let mut header = vec!["id".to_string(), "path".to_string()];
@@ -221,12 +213,10 @@ where
         let row = row?;
         if first {
             field_names = first_row_field_names(&row);
-            wtr.write_record(csv_header(&field_names))
-                .map_err(csv_error)?;
+            wtr.write_record(row_header(&field_names))?;
             first = false;
         }
-        wtr.write_record(row_record(&row, &field_names, true))
-            .map_err(csv_error)?;
+        write_csv_row(&mut wtr, &row, &field_names)?;
         flush_csv(&mut wtr)?;
     }
     Ok(())
@@ -253,7 +243,7 @@ where
             )?;
         } else {
             out.write_all(b"[")?;
-            out.write_all(serde_json::to_string(&first)?.as_bytes())?;
+            serde_json::to_writer(&mut out, &first)?;
         }
         out.flush()?;
 
@@ -265,7 +255,7 @@ where
                     indent_pretty_element(&serde_json::to_string_pretty(&row)?).as_bytes(),
                 )?;
             } else {
-                out.write_all(serde_json::to_string(&row)?.as_bytes())?;
+                serde_json::to_writer(&mut out, &row)?;
             }
             out.flush()?;
         }
@@ -296,15 +286,18 @@ fn indent_pretty_element(json: &str) -> String {
 /// control characters (keeping newline and tab, which comfy-table renders
 /// safely) before drawing. JSON already escapes them and CSV must stay
 /// byte-faithful for machine consumers.
-fn strip_control_chars(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect()
+fn strip_control_chars(text: &str) -> Cow<'_, str> {
+    let stripped = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+    if text.chars().any(stripped) {
+        Cow::Owned(text.chars().filter(|&c| !stripped(c)).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 fn format_table(output: &FireqlOutput) -> Result<String> {
     use comfy_table::presets::ASCII_FULL;
-    use comfy_table::{ContentArrangement, Table};
+    use comfy_table::{Cell, ContentArrangement, Table};
 
     let new_table = || {
         let mut table = Table::new();
@@ -319,12 +312,17 @@ fn format_table(output: &FireqlOutput) -> Result<String> {
                 return Ok(String::new());
             }
             let field_names = collect_field_names(rows);
-            let (header, data_rows) = build_row_data(rows, field_names, false);
 
             let mut table = new_table();
-            table.set_header(header.iter().map(|h| strip_control_chars(h)));
-            for cells in data_rows {
-                table.add_row(cells.iter().map(|c| strip_control_chars(c)));
+            table.set_header(
+                row_header(&field_names)
+                    .iter()
+                    .map(|h| strip_control_chars(h)),
+            );
+            for row in rows {
+                table.add_row(
+                    row_cells(row, &field_names, false).map(|c| Cell::new(strip_control_chars(&c))),
+                );
             }
             Ok(table.to_string())
         }

@@ -28,4 +28,10 @@ pub enum FireqlError {
     Format(String),
 }
 
+impl From<csv::Error> for FireqlError {
+    fn from(e: csv::Error) -> Self {
+        FireqlError::Format(e.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, FireqlError>;
