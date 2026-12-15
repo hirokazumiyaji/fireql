@@ -1,13 +1,13 @@
 use crate::value::FireqlValue;
 use futures::stream::BoxStream;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DocOutput {
     pub id: String,
     pub path: String,
-    pub data: HashMap<String, FireqlValue>,
+    pub data: BTreeMap<String, FireqlValue>,
 }
 
 #[derive(Debug, Serialize)]
@@ -16,7 +16,7 @@ pub struct DocOutput {
 pub enum FireqlOutput {
     Rows(Vec<DocOutput>),
     Affected { affected: u64 },
-    Aggregation(HashMap<String, FireqlValue>),
+    Aggregation(BTreeMap<String, FireqlValue>),
 }
 
 /// Result of a streaming execution ([`crate::Fireql::execute_stream`]).

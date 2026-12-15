@@ -49,7 +49,7 @@ pub(super) fn parse_doc_name(name: &str) -> Result<DocNameParts> {
 
 pub(super) fn doc_to_output(doc: gcloud_sdk::google::firestore::v1::Document) -> Result<DocOutput> {
     let parts = parse_doc_name(&doc.name)?;
-    let data = FireqlValue::from_document_fields(doc.fields);
+    let data = FireqlValue::from_document_fields(doc.fields)?;
 
     Ok(DocOutput {
         id: parts.id,
