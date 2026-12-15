@@ -3,17 +3,27 @@ use crate::output::{DocOutput, FireqlOutput};
 use crate::value::FireqlValue;
 use futures::StreamExt;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use unicode_general_category::{get_general_category, GeneralCategory};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+/// Output format for rendering a [`FireqlOutput`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
+    /// JSON (the default).
     #[default]
     Json,
+    /// CSV with `id`, `path` and `data.<field>` columns.
     Csv,
+    /// A human-readable text table.
     Table,
 }
 
 impl Format {
+    /// Renders `output` as a string; `pretty` only affects JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when serialization fails.
     pub fn format(&self, output: &FireqlOutput, pretty: bool) -> Result<String> {
         match self {
             Self::Json => format_json(output, pretty),
@@ -39,26 +49,11 @@ fn collect_field_names(rows: &[DocOutput]) -> Vec<String> {
     names.into_iter().map(str::to_string).collect()
 }
 
-/// CSV headers use only the first row's fields so rows can be written without
-/// scanning the full result set first (#28). Later rows omit values for fields
-/// that appear only on the first row, and fields unique to later rows are not
-/// emitted as columns. Table output still unions all fields for display.
-fn collect_field_names_first_row(rows: &[DocOutput]) -> Vec<String> {
-    match rows.first() {
-        Some(row) => {
-            let mut names: Vec<String> = row.data.keys().cloned().collect();
-            names.sort();
-            names
-        }
-        None => Vec::new(),
-    }
-}
-
-fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<Cow<'_, str>>) {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort();
-    let values = keys.iter().map(|k| map[*k].to_plain_string()).collect();
-    (keys, values)
+fn aggregation_row(map: &BTreeMap<String, FireqlValue>) -> (Vec<&String>, Vec<Cow<'_, str>>) {
+    (
+        map.keys().collect(),
+        map.values().map(FireqlValue::to_plain_string).collect(),
+    )
 }
 
 /// Spreadsheet apps execute cells starting with '=', '+', '-', '@', TAB or CR
@@ -125,8 +120,8 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
             if rows.is_empty() {
                 return Ok(String::new());
             }
-            let field_names = collect_field_names_first_row(rows);
-            wtr.write_record(row_header(&field_names))?;
+            let field_names = collect_field_names(rows);
+            wtr.write_record(csv_header(&field_names))?;
             for row in rows {
                 write_csv_row(&mut wtr, row, &field_names)?;
             }
@@ -145,45 +140,41 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
         }
     }
 
-    let bytes = wtr
-        .into_inner()
-        .map_err(|e| crate::error::FireqlError::Format(e.into_error().to_string()))?;
+    let bytes = wtr.into_inner().map_err(|e| e.into_error())?;
     Ok(String::from_utf8(bytes).expect("CSV output is always valid UTF-8"))
 }
 
-/// Writes SELECT rows as CSV using the first row's field set as the header.
-/// Suitable for streaming: once the header is written, each subsequent row is
-/// written and flushed independently without a full-field union scan, so
-/// consumers observe rows as they are handed to the writer (#28, #55).
-pub fn write_csv_rows<W: std::io::Write>(
-    rows: impl IntoIterator<Item = DocOutput>,
-    out: W,
-) -> Result<()> {
-    let mut rows = rows.into_iter();
-    let Some(first) = rows.next() else {
+/// Writes already materialized SELECT rows (e.g. JOIN results) as CSV. All
+/// rows are available, so the header is the union of every row's fields and
+/// no column is dropped (#99). Writes nothing for empty rows.
+///
+/// # Errors
+///
+/// Returns an error when writing to `out` fails.
+pub fn write_csv_rows<W: std::io::Write>(rows: &[DocOutput], out: W) -> Result<()> {
+    if rows.is_empty() {
         return Ok(());
-    };
-
-    let field_names = first_row_field_names(&first);
-
-    let mut wtr = csv::Writer::from_writer(out);
-    wtr.write_record(row_header(&field_names))?;
-    write_csv_row(&mut wtr, &first, &field_names)?;
-    flush_csv(&mut wtr)?;
-    for row in rows {
-        write_csv_row(&mut wtr, &row, &field_names)?;
-        flush_csv(&mut wtr)?;
     }
-    Ok(())
+
+    let field_names = collect_field_names(rows);
+    let mut wtr = csv::Writer::from_writer(out);
+    wtr.write_record(csv_header(&field_names))?;
+    for row in rows {
+        write_csv_row(&mut wtr, row, &field_names)?;
+    }
+    flush_csv(&mut wtr)
 }
 
+/// Streamed CSV headers use only the first row's fields so rows can be written
+/// without scanning the full result set first (#28). Fields unique to later
+/// rows are not emitted as columns.
 fn first_row_field_names(row: &DocOutput) -> Vec<String> {
     let mut names: Vec<String> = row.data.keys().cloned().collect();
     names.sort();
     names
 }
 
-fn row_header(field_names: &[String]) -> Vec<String> {
+fn csv_header(field_names: &[String]) -> Vec<String> {
     // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
     // keeps them outside CSV formula-injection rules, unlike document values.
     let mut header = vec!["id".to_string(), "path".to_string()];
@@ -192,14 +183,18 @@ fn row_header(field_names: &[String]) -> Vec<String> {
 }
 
 fn flush_csv<W: std::io::Write>(wtr: &mut csv::Writer<W>) -> Result<()> {
-    wtr.flush()
-        .map_err(|e| crate::error::FireqlError::Format(e.to_string()))
+    Ok(wtr.flush()?)
 }
 
 /// Streams SELECT rows as CSV as they arrive, flushing after every row so
 /// downstream consumers observe documents incrementally (#55). Uses the first
-/// row's field set as the header (#28) and produces the same bytes as
-/// [`write_csv_rows`]. Writes nothing for an empty stream.
+/// row's field set as the header (#28), so for rows sharing the same fields it
+/// produces the same bytes as [`write_csv_rows`]. Writes nothing for an empty
+/// stream.
+///
+/// # Errors
+///
+/// Returns the first error yielded by `rows`, or an error when writing fails.
 pub async fn write_csv_rows_stream<S, W>(mut rows: S, out: W) -> Result<()>
 where
     S: futures::Stream<Item = Result<DocOutput>> + Unpin,
@@ -213,7 +208,7 @@ where
         let row = row?;
         if first {
             field_names = first_row_field_names(&row);
-            wtr.write_record(row_header(&field_names))?;
+            wtr.write_record(csv_header(&field_names))?;
             first = false;
         }
         write_csv_row(&mut wtr, &row, &field_names)?;
@@ -226,6 +221,10 @@ where
 /// it arrives (#55). Byte-identical to `Format::Json.format(&FireqlOutput::Rows(..), pretty)`
 /// for the same rows in both compact and pretty modes. Does not write a
 /// trailing newline.
+///
+/// # Errors
+///
+/// Returns the first error yielded by `rows`, or an error when writing fails.
 pub async fn write_json_rows_stream<S, W>(mut rows: S, mut out: W, pretty: bool) -> Result<()>
 where
     S: futures::Stream<Item = Result<DocOutput>> + Unpin,
@@ -282,12 +281,19 @@ fn indent_pretty_element(json: &str) -> String {
 }
 
 /// Firestore strings may embed ANSI/OSC escape sequences that rewrite the
-/// operator's terminal when rendered. Table output is display-only, so drop
-/// control characters (keeping newline and tab, which comfy-table renders
-/// safely) before drawing. JSON already escapes them and CSV must stay
-/// byte-faithful for machine consumers.
+/// operator's terminal when rendered, or bidi overrides (e.g. U+202E) that
+/// make displayed text differ from its content. Table output is display-only,
+/// so drop control (Cc) and format (Cf) characters, keeping newline and tab,
+/// which comfy-table renders safely, before drawing. JSON already escapes
+/// them and CSV must stay byte-faithful for machine consumers.
 fn strip_control_chars(text: &str) -> Cow<'_, str> {
-    let stripped = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+    let stripped = |c: char| {
+        !matches!(c, '\n' | '\t')
+            && matches!(
+                get_general_category(c),
+                GeneralCategory::Control | GeneralCategory::Format
+            )
+    };
     if text.chars().any(stripped) {
         Cow::Owned(text.chars().filter(|&c| !stripped(c)).collect())
     } else {
@@ -315,7 +321,7 @@ fn format_table(output: &FireqlOutput) -> Result<String> {
 
             let mut table = new_table();
             table.set_header(
-                row_header(&field_names)
+                csv_header(&field_names)
                     .iter()
                     .map(|h| strip_control_chars(h)),
             );
@@ -350,10 +356,10 @@ mod tests {
     use super::*;
     use crate::error::FireqlError;
     use crate::value::FireqlValue;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     fn sample_rows() -> FireqlOutput {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("name".to_string(), FireqlValue::String("Alice".to_string()));
         data.insert("age".to_string(), FireqlValue::Integer(30));
         FireqlOutput::Rows(vec![DocOutput {
@@ -368,7 +374,7 @@ mod tests {
     }
 
     fn sample_aggregation() -> FireqlOutput {
-        let mut map = HashMap::new();
+        let mut map = BTreeMap::new();
         map.insert("count".to_string(), FireqlValue::Integer(42));
         FireqlOutput::Aggregation(map)
     }
@@ -461,7 +467,7 @@ mod tests {
 
     #[test]
     fn csv_null_value() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("field".to_string(), FireqlValue::Null);
         let output = FireqlOutput::Rows(vec![DocOutput {
             id: "d1".to_string(),
@@ -476,7 +482,7 @@ mod tests {
 
     #[test]
     fn csv_value_with_comma() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "desc".to_string(),
             FireqlValue::String("hello, world".to_string()),
@@ -493,7 +499,7 @@ mod tests {
 
     #[test]
     fn csv_empty_aggregation() {
-        let output = FireqlOutput::Aggregation(HashMap::new());
+        let output = FireqlOutput::Aggregation(BTreeMap::new());
         let result = Format::Csv.format(&output, false).unwrap();
         assert_eq!(result.trim(), "");
     }
@@ -537,17 +543,17 @@ mod tests {
 
     #[test]
     fn table_empty_aggregation() {
-        let output = FireqlOutput::Aggregation(HashMap::new());
+        let output = FireqlOutput::Aggregation(BTreeMap::new());
         let result = Format::Table.format(&output, false).unwrap();
         assert_eq!(result.trim(), "");
     }
 
     fn multi_rows_heterogeneous() -> FireqlOutput {
-        let mut data1 = HashMap::new();
+        let mut data1 = BTreeMap::new();
         data1.insert("name".to_string(), FireqlValue::String("Alice".to_string()));
         data1.insert("age".to_string(), FireqlValue::Integer(30));
 
-        let mut data2 = HashMap::new();
+        let mut data2 = BTreeMap::new();
         data2.insert("name".to_string(), FireqlValue::String("Bob".to_string()));
         data2.insert(
             "email".to_string(),
@@ -569,24 +575,39 @@ mod tests {
     }
 
     #[test]
-    fn csv_heterogeneous_fields_uses_first_row() {
+    fn csv_heterogeneous_fields_uses_union() {
         let output = multi_rows_heterogeneous();
         let result = Format::Csv.format(&output, false).unwrap();
         let lines: Vec<&str> = result.trim().lines().collect();
         assert_eq!(lines.len(), 3);
-        // First row has age+name; Bob's email is omitted from the header.
-        assert_eq!(lines[0], "id,path,data.age,data.name");
-        assert_eq!(lines[1], "u1,users/u1,30,Alice");
-        assert_eq!(lines[2], "u2,users/u2,,Bob");
+        assert_eq!(lines[0], "id,path,data.age,data.email,data.name");
+        assert_eq!(lines[1], "u1,users/u1,30,,Alice");
+        assert_eq!(lines[2], "u2,users/u2,,bob@example.com,Bob");
     }
 
     #[test]
-    fn write_csv_rows_streams_with_first_row_header() {
+    fn write_csv_rows_uses_union_header() {
         let FireqlOutput::Rows(rows) = multi_rows_heterogeneous() else {
             panic!("expected rows");
         };
         let mut buf = Vec::new();
-        write_csv_rows(rows, &mut buf).unwrap();
+        write_csv_rows(&rows, &mut buf).unwrap();
+        let result = String::from_utf8(buf).unwrap();
+        let lines: Vec<&str> = result.trim().lines().collect();
+        assert_eq!(lines[0], "id,path,data.age,data.email,data.name");
+        assert_eq!(lines[1], "u1,users/u1,30,,Alice");
+        assert_eq!(lines[2], "u2,users/u2,,bob@example.com,Bob");
+    }
+
+    #[tokio::test]
+    async fn write_csv_rows_stream_uses_first_row_header() {
+        let FireqlOutput::Rows(rows) = multi_rows_heterogeneous() else {
+            panic!("expected rows");
+        };
+        let mut buf = Vec::new();
+        write_csv_rows_stream(futures::stream::iter(rows.into_iter().map(Ok)), &mut buf)
+            .await
+            .unwrap();
         let result = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = result.trim().lines().collect();
         assert_eq!(lines[0], "id,path,data.age,data.name");
@@ -608,7 +629,7 @@ mod tests {
 
     #[test]
     fn csv_geopoint_embedded_json() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "location".to_string(),
             FireqlValue::GeoPoint {
@@ -632,7 +653,7 @@ mod tests {
 
     #[test]
     fn csv_array_embedded_json() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "tags".to_string(),
             FireqlValue::Array(vec![
@@ -669,7 +690,7 @@ mod tests {
 
     #[test]
     fn csv_string_formula_cell_is_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("=HYPERLINK(\"http://evil\")".to_string()),
@@ -687,7 +708,7 @@ mod tests {
 
     #[test]
     fn csv_negative_integer_is_not_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("delta".to_string(), FireqlValue::Integer(-5));
         let output = FireqlOutput::Rows(vec![DocOutput {
             id: "d1".to_string(),
@@ -701,7 +722,7 @@ mod tests {
 
     #[test]
     fn table_formula_cell_is_not_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("=SUM(A1)".to_string()),
@@ -718,7 +739,7 @@ mod tests {
 
     #[test]
     fn table_control_chars_are_stripped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("\u{1b}]8;;http://evil\u{7}click me".to_string()),
@@ -734,10 +755,27 @@ mod tests {
         assert!(result.contains("click me"));
     }
 
+    #[test]
+    fn table_format_chars_are_stripped() {
+        let data = BTreeMap::from([(
+            "note".to_string(),
+            FireqlValue::String("invoice\u{202e}fdp.exe\u{200b}".to_string()),
+        )]);
+        let output = FireqlOutput::Rows(vec![DocOutput {
+            id: "d1".to_string(),
+            path: "c/d1".to_string(),
+            data,
+        }]);
+        let result = Format::Table.format(&output, false).unwrap();
+        assert!(!result.contains('\u{202e}'));
+        assert!(!result.contains('\u{200b}'));
+        assert!(result.contains("invoicefdp.exe"));
+    }
+
     fn streaming_rows(count: usize) -> Vec<DocOutput> {
         (0..count)
             .map(|i| {
-                let mut data = HashMap::new();
+                let mut data = BTreeMap::new();
                 data.insert("name".to_string(), FireqlValue::String(format!("n{i}")));
                 data.insert("age".to_string(), FireqlValue::Integer(i as i64));
                 DocOutput {
@@ -790,7 +828,7 @@ mod tests {
             let rows = streaming_rows(count);
 
             let mut expected = Vec::new();
-            write_csv_rows(rows.clone(), &mut expected).unwrap();
+            write_csv_rows(&rows, &mut expected).unwrap();
 
             let mut buf = Vec::new();
             write_csv_rows_stream(futures::stream::iter(rows.into_iter().map(Ok)), &mut buf)
@@ -863,6 +901,30 @@ mod tests {
             recorder.flushes >= 3,
             "expected at least one flush per element, got {}",
             recorder.flushes
+        );
+    }
+
+    struct ClosedPipe;
+
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn csv_write_to_closed_pipe_surfaces_io_error() {
+        let FireqlOutput::Rows(rows) = sample_rows() else {
+            unreachable!()
+        };
+        let err = write_csv_rows(&rows, ClosedPipe).unwrap_err();
+        assert!(
+            matches!(&err, FireqlError::Io(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "{err:?}"
         );
     }
 }

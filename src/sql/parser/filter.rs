@@ -1,52 +1,37 @@
 //! WHERE 句・値式の解析。フィルタ式、配列関数フィルタ、リテラル、
 //! ref()/timestamp()/CURRENT_TIMESTAMP などの値関数を扱う。
 
-use super::super::{CompareOp, FilterExpr, SqlValue, UnaryOp};
+use super::super::{field_path, CompareOp, FilterExpr, SqlValue, UnaryOp};
 use crate::error::{FireqlError, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Value};
+use sqlparser::ast::{
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Value,
+};
 
 pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
     match expr {
         Expr::Function(function) => parse_filter_function(function),
-        Expr::BinaryOp { left, op, right } => {
-            use sqlparser::ast::BinaryOperator;
-            match op {
-                BinaryOperator::And => {
-                    let left = parse_filter_expr(left)?;
-                    let right = parse_filter_expr(right)?;
-                    Ok(merge_filters(FilterExpr::And(vec![left, right])))
-                }
-                BinaryOperator::Or => {
-                    let left = parse_filter_expr(left)?;
-                    let right = parse_filter_expr(right)?;
-                    Ok(merge_filters(FilterExpr::Or(vec![left, right])))
-                }
-                BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq => {
-                    let field = parse_field_expr(left)?;
-                    let value = parse_comparison_value(right)?;
-                    let op = match op {
-                        BinaryOperator::Eq => CompareOp::Eq,
-                        BinaryOperator::NotEq => CompareOp::NotEq,
-                        BinaryOperator::Lt => CompareOp::Lt,
-                        BinaryOperator::LtEq => CompareOp::LtEq,
-                        BinaryOperator::Gt => CompareOp::Gt,
-                        BinaryOperator::GtEq => CompareOp::GtEq,
-                        _ => unreachable!(),
-                    };
-                    Ok(FilterExpr::Compare { field, op, value })
-                }
-                _ => Err(FireqlError::Unsupported(format!(
-                    "Unsupported binary operator: {op}"
-                ))),
+        Expr::BinaryOp { left, op, right } => match op {
+            BinaryOperator::And => {
+                let left = parse_filter_expr(left)?;
+                let right = parse_filter_expr(right)?;
+                Ok(merge_filters(FilterExpr::And(vec![left, right])))
             }
-        }
+            BinaryOperator::Or => {
+                let left = parse_filter_expr(left)?;
+                let right = parse_filter_expr(right)?;
+                Ok(merge_filters(FilterExpr::Or(vec![left, right])))
+            }
+            _ => {
+                let op = compare_op(op).ok_or_else(|| {
+                    FireqlError::Unsupported(format!("Unsupported binary operator: {op}"))
+                })?;
+                let field = parse_field_expr(left)?;
+                let value = parse_comparison_value(right)?;
+                Ok(FilterExpr::Compare { field, op, value })
+            }
+        },
         Expr::In {
             expr,
             target: InTarget::List(list),
@@ -85,6 +70,18 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
     }
 }
 
+fn compare_op(op: &BinaryOperator) -> Option<CompareOp> {
+    match op {
+        BinaryOperator::Eq => Some(CompareOp::Eq),
+        BinaryOperator::NotEq => Some(CompareOp::NotEq),
+        BinaryOperator::Lt => Some(CompareOp::Lt),
+        BinaryOperator::LtEq => Some(CompareOp::LtEq),
+        BinaryOperator::Gt => Some(CompareOp::Gt),
+        BinaryOperator::GtEq => Some(CompareOp::GtEq),
+        _ => None,
+    }
+}
+
 /// Comparing with NULL is never true in SQL, but Firestore would treat it as a
 /// null-equality filter, so it is rejected in favor of `IS [NOT] NULL`.
 fn parse_comparison_value(expr: &Expr) -> Result<SqlValue> {
@@ -111,8 +108,8 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
                     "array_contains(field, value) expects 2 arguments".to_string(),
                 ));
             }
-            let field = parse_field_expr(&args[0])?;
-            let value = parse_value_expr(&args[1])?;
+            let field = parse_field_expr(args[0])?;
+            let value = parse_value_expr(args[1])?;
             Ok(FilterExpr::ArrayContains { field, value })
         }
         "array_contains_any" => {
@@ -121,12 +118,13 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
                     "array_contains_any(field, values...) expects at least 2 arguments".to_string(),
                 ));
             }
-            let field = parse_field_expr(&args[0])?;
+            let field = parse_field_expr(args[0])?;
             let values = if args.len() == 2 {
-                parse_value_list_expr(&args[1])?
+                parse_value_list_expr(args[1])?
             } else {
                 args[1..]
                     .iter()
+                    .copied()
                     .map(parse_value_expr)
                     .collect::<Result<Vec<_>>>()?
             };
@@ -138,12 +136,12 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
     }
 }
 
-fn parse_function_args(args: &FunctionArguments) -> Result<Vec<Expr>> {
+fn parse_function_args(args: &FunctionArguments) -> Result<Vec<&Expr>> {
     let arg_list = super::extract_function_arg_list(args)?;
     let mut exprs = Vec::with_capacity(arg_list.len());
     for arg in arg_list {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => exprs.push(expr.clone()),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => exprs.push(expr),
             _ => {
                 return Err(FireqlError::Unsupported(
                     "Only unnamed function arguments are supported".to_string(),
@@ -199,12 +197,10 @@ fn merge_filters(expr: FilterExpr) -> FilterExpr {
 
 pub(in crate::sql) fn parse_field_expr(expr: &Expr) -> Result<String> {
     match expr {
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
-        Expr::CompoundIdentifier(idents) => Ok(idents
-            .iter()
-            .map(|ident| ident.value.as_str())
-            .collect::<Vec<_>>()
-            .join(".")),
+        Expr::Identifier(ident) => Ok(field_path([ident.value.as_str()])),
+        Expr::CompoundIdentifier(idents) => {
+            Ok(field_path(idents.iter().map(|ident| ident.value.as_str())))
+        }
         other => Err(FireqlError::Unsupported(format!(
             "Unsupported field expression: {other}"
         ))),
@@ -216,7 +212,8 @@ pub(in crate::sql) fn parse_value_expr(expr: &Expr) -> Result<SqlValue> {
         Expr::Value(vws) => Ok(SqlValue::Literal(parse_value(&vws.value)?)),
         Expr::Function(function) => parse_value_function(function),
         Expr::Identifier(ident) => {
-            if ident.value.eq_ignore_ascii_case("current_timestamp") {
+            if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("current_timestamp")
+            {
                 Ok(SqlValue::CurrentTimestamp)
             } else {
                 Err(FireqlError::Unsupported(format!(
@@ -250,6 +247,7 @@ pub(in crate::sql) fn parse_value_expr(expr: &Expr) -> Result<SqlValue> {
 }
 
 fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue> {
+    super::reject_function_modifiers(function, "Value function")?;
     let name = super::object_name_to_string(&function.name);
     let name_lower = name.to_ascii_lowercase();
     let args = parse_function_args(&function.args)?;
@@ -261,7 +259,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
                     "ref(path) expects exactly one argument".to_string(),
                 ));
             }
-            let path = super::expr_to_string_literal(&args[0], "ref(path)")?;
+            let path = super::expr_to_string_literal(args[0], "ref(path)")?;
             Ok(SqlValue::Reference(path))
         }
         "timestamp" => {
@@ -270,7 +268,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
                     "timestamp(value) expects exactly one argument".to_string(),
                 ));
             }
-            let value = super::expr_to_string_literal(&args[0], "timestamp(value)")?;
+            let value = super::expr_to_string_literal(args[0], "timestamp(value)")?;
             let parsed = DateTime::parse_from_rfc3339(&value)
                 .map_err(|e| FireqlError::InvalidQuery(format!("Invalid timestamp: {e}")))?;
             Ok(SqlValue::Timestamp(parsed.with_timezone(&Utc)))
@@ -291,9 +289,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
 
 fn parse_value(value: &Value) -> Result<JsonValue> {
     match value {
-        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
-            Ok(JsonValue::String(s.clone()))
-        }
+        Value::SingleQuotedString(s) => Ok(JsonValue::String(s.clone())),
         Value::Number(num, _) => parse_numeric(num),
         Value::Boolean(b) => Ok(JsonValue::Bool(*b)),
         Value::Null => Ok(JsonValue::Null),
@@ -304,15 +300,21 @@ fn parse_value(value: &Value) -> Result<JsonValue> {
 }
 
 pub(in crate::sql) fn parse_numeric(input: &str) -> Result<JsonValue> {
-    if let Ok(int) = input.parse::<i64>() {
-        Ok(JsonValue::Number(int.into()))
-    } else if let Ok(float) = input.parse::<f64>() {
+    if input.contains(['.', 'e', 'E']) {
+        let float = input
+            .parse::<f64>()
+            .map_err(|_| FireqlError::Unsupported(format!("Invalid float literal: {input}")))?;
         serde_json::Number::from_f64(float)
             .map(JsonValue::Number)
-            .ok_or_else(|| FireqlError::Unsupported("Invalid float literal".to_string()))
+            .ok_or_else(|| FireqlError::Unsupported(format!("Invalid float literal: {input}")))
     } else {
-        Err(FireqlError::Unsupported(
-            "Numeric literal must be int or float".to_string(),
-        ))
+        input
+            .parse::<i64>()
+            .map(|int| JsonValue::Number(int.into()))
+            .map_err(|_| {
+                FireqlError::Unsupported(format!(
+                    "Integer literal must fit in a signed 64-bit integer: {input}"
+                ))
+            })
     }
 }
