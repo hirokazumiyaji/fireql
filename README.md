@@ -48,15 +48,27 @@ cat query.sql | fireql --project-id my-project
 ```
 
 Use `--batch-parallelism` to parallelize batch writes for INSERT SELECT/UPDATE/DELETE.
+`UPDATE` never recreates documents: a matched document deleted before its write counts as a failure.
 
 ```bash
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
 ```
 
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (also when the output reader closes early, e.g. `fireql ... \| head`) |
+| `1` | Any other error |
+| `2` | Invalid command-line arguments |
+| `3` | Partial failure: a batch write failed after some writes were already committed |
+
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)
 - Credentials JSON file (`--credentials /path/to/credentials.json`): `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`
+
+When an emulator is targeted (`FIRESTORE_EMULATOR_HOST` or `FireqlConfig::with_emulator_host`), configured credentials (`--credentials`, `with_credentials_*`, `with_authorized_user`, `with_access_token`) are ignored and a stub token is sent instead, so real credentials never go over the emulator's plain HTTP connection.
 
 ## Library
 
@@ -154,9 +166,9 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 # or the full suite:
-cargo test --all
+cargo test --all --all-features
 ```
 
 Use `fireql-emulator-seed` to load reusable e2e data into the emulator. The fixture lives at `fixtures/emulator-e2e.json`.
@@ -164,7 +176,7 @@ Use `fireql-emulator-seed` to load reusable e2e data into the emulator. The fixt
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 After seeding, these queries are available as-is.

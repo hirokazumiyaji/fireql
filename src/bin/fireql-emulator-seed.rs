@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
     about = "Seed reusable e2e data into the Firestore emulator"
 )]
 struct Cli {
-    #[arg(long)]
+    /// GCP project ID; falls back to GOOGLE_CLOUD_PROJECT, then GCLOUD_PROJECT
+    #[arg(long, env = "FIRESTORE_PROJECT_ID")]
     project_id: Option<String>,
 
     #[arg(long)]
@@ -57,9 +58,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let project_id = cli
         .project_id
-        .or_else(|| env::var("FIRESTORE_PROJECT_ID").ok())
         .or_else(|| env::var("GOOGLE_CLOUD_PROJECT").ok())
-        .unwrap_or_else(|| "fireql-emulator".to_string());
+        .or_else(|| env::var("GCLOUD_PROJECT").ok())
+        .ok_or("project_id is required (use --project-id or set FIRESTORE_PROJECT_ID / GOOGLE_CLOUD_PROJECT / GCLOUD_PROJECT)")?;
     let fixture_path = cli.fixture.unwrap_or_else(default_fixture_path);
     let fixture = read_fixture(&fixture_path)?;
 
