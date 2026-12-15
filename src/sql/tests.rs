@@ -59,6 +59,75 @@ fn parse_update_with_order_by_and_limit() {
     }
 }
 
+fn parse_select_limit(limit: &str) -> Result<Option<u32>> {
+    match parse_sql(&format!("SELECT * FROM users LIMIT {limit}"))? {
+        StatementAst::Select(select) => Ok(select.limit),
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn limit_accepts_values_within_i32_range() {
+    assert_eq!(parse_select_limit("0").unwrap(), Some(0));
+    assert_eq!(parse_select_limit("2147483647").unwrap(), Some(2147483647));
+}
+
+#[test]
+fn limit_rejects_values_outside_i32_range_or_non_integers() {
+    for limit in ["2147483648", "4294967295", "-1", "1.5", "'10'"] {
+        let err = parse_select_limit(limit).unwrap_err();
+        assert!(
+            matches!(err, FireqlError::Unsupported(_)),
+            "unexpected result for LIMIT {limit}: {err}"
+        );
+    }
+}
+
+fn parse_update_value(literal: &str) -> Result<SqlValue> {
+    match parse_sql(&format!("UPDATE users SET n = {literal} WHERE id = 'a'"))? {
+        StatementAst::Update(mut update) => Ok(update.assignments.remove(0).1),
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn integer_literals_at_i64_bounds_are_parsed_as_integers() {
+    assert_eq!(
+        parse_update_value("9223372036854775807").unwrap(),
+        SqlValue::Literal(JsonValue::from(i64::MAX))
+    );
+    assert_eq!(
+        parse_update_value("-9223372036854775808").unwrap(),
+        SqlValue::Literal(JsonValue::from(i64::MIN))
+    );
+}
+
+#[test]
+fn integer_literals_beyond_i64_are_rejected() {
+    for literal in ["9223372036854775808", "-9223372036854775809"] {
+        let err = parse_update_value(literal).unwrap_err();
+        assert!(
+            matches!(err, FireqlError::Unsupported(_)),
+            "unexpected result for {literal}: {err}"
+        );
+    }
+}
+
+#[test]
+fn float_literals_are_parsed_as_floats() {
+    for (literal, expected) in [
+        ("1.5", 1.5),
+        ("-2.5", -2.5),
+        ("1e3", 1000.0),
+        ("2.5E-1", 0.25),
+    ] {
+        assert_eq!(
+            parse_update_value(literal).unwrap(),
+            SqlValue::Literal(JsonValue::from(expected))
+        );
+    }
+}
+
 #[test]
 fn delete_collection_group_requires_where() {
     let err = parse_sql("DELETE FROM collection_group('logs')").unwrap_err();
@@ -935,4 +1004,43 @@ fn select_fetch_is_rejected() {
 fn select_for_update_is_rejected() {
     let err = parse_sql("SELECT * FROM users FOR UPDATE").unwrap_err();
     assert!(matches!(err, FireqlError::Unsupported(_)));
+}
+
+fn parse_where(sql: &str) -> Result<FilterExpr> {
+    match parse_sql(sql)? {
+        StatementAst::Select(select) => Ok(select.filter.expect("filter")),
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn parse_is_null() {
+    let filter = parse_where("SELECT * FROM users WHERE deleted_at IS NULL").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::Unary { ref field, op: UnaryOp::IsNull } if field == "deleted_at"
+    ));
+}
+
+#[test]
+fn parse_is_not_null() {
+    let filter = parse_where("SELECT * FROM users WHERE deleted_at IS NOT NULL").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::Unary { ref field, op: UnaryOp::IsNotNull } if field == "deleted_at"
+    ));
+}
+
+#[test]
+fn comparison_with_null_is_rejected() {
+    for sql in [
+        "SELECT * FROM users WHERE a = NULL",
+        "SELECT * FROM users WHERE a > NULL",
+        "SELECT * FROM users WHERE a IN (NULL)",
+        "SELECT * FROM users WHERE a NOT IN (NULL, 1)",
+    ] {
+        let err = parse_where(sql).unwrap_err();
+        assert!(matches!(err, FireqlError::InvalidQuery(_)), "{sql}: {err}");
+        assert!(err.to_string().contains("IS NULL"), "{sql}: {err}");
+    }
 }
