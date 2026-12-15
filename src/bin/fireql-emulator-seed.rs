@@ -127,7 +127,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let mut total_documents = 0;
     for collection in &fixture.collections {
-        let target = parse_collection_target(&db, &collection.path)?;
+        let target = parse_collection_target(&db, &collection.path);
         for document in &collection.documents {
             upsert_document(&db, &target, document).await?;
         }
@@ -158,17 +158,18 @@ fn read_fixture(path: &Path) -> Result<Fixture, Box<dyn Error>> {
     Ok(serde_json::from_str(&contents)?)
 }
 
-fn parse_collection_target(
-    db: &FirestoreDb,
-    path: &str,
-) -> Result<CollectionTarget, Box<dyn Error>> {
-    let (collection_id, parent_path) =
-        fireql::parse_collection_relative_path(path).map_err(|e| format!("{e}"))?;
-    let parent = parent_path.map(|pp| format!("{}/{pp}", db.get_documents_path()));
-    Ok(CollectionTarget {
-        parent,
-        collection_id,
-    })
+// Fixture paths are trusted, so the SQL-side validation is unnecessary here.
+fn parse_collection_target(db: &FirestoreDb, path: &str) -> CollectionTarget {
+    match path.rsplit_once('/') {
+        Some((parent, collection_id)) => CollectionTarget {
+            parent: Some(format!("{}/{parent}", db.get_documents_path())),
+            collection_id: collection_id.to_string(),
+        },
+        None => CollectionTarget {
+            parent: None,
+            collection_id: path.to_string(),
+        },
+    }
 }
 
 async fn upsert_document(
