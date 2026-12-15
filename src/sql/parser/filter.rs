@@ -108,8 +108,8 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
                     "array_contains(field, value) expects 2 arguments".to_string(),
                 ));
             }
-            let field = parse_field_expr(&args[0])?;
-            let value = parse_value_expr(&args[1])?;
+            let field = parse_field_expr(args[0])?;
+            let value = parse_value_expr(args[1])?;
             Ok(FilterExpr::ArrayContains { field, value })
         }
         "array_contains_any" => {
@@ -118,12 +118,13 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
                     "array_contains_any(field, values...) expects at least 2 arguments".to_string(),
                 ));
             }
-            let field = parse_field_expr(&args[0])?;
+            let field = parse_field_expr(args[0])?;
             let values = if args.len() == 2 {
-                parse_value_list_expr(&args[1])?
+                parse_value_list_expr(args[1])?
             } else {
                 args[1..]
                     .iter()
+                    .copied()
                     .map(parse_value_expr)
                     .collect::<Result<Vec<_>>>()?
             };
@@ -135,12 +136,12 @@ fn parse_filter_function(function: &sqlparser::ast::Function) -> Result<FilterEx
     }
 }
 
-fn parse_function_args(args: &FunctionArguments) -> Result<Vec<Expr>> {
+fn parse_function_args(args: &FunctionArguments) -> Result<Vec<&Expr>> {
     let arg_list = super::extract_function_arg_list(args)?;
     let mut exprs = Vec::with_capacity(arg_list.len());
     for arg in arg_list {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => exprs.push(expr.clone()),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => exprs.push(expr),
             _ => {
                 return Err(FireqlError::Unsupported(
                     "Only unnamed function arguments are supported".to_string(),
@@ -258,7 +259,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
                     "ref(path) expects exactly one argument".to_string(),
                 ));
             }
-            let path = super::expr_to_string_literal(&args[0], "ref(path)")?;
+            let path = super::expr_to_string_literal(args[0], "ref(path)")?;
             Ok(SqlValue::Reference(path))
         }
         "timestamp" => {
@@ -267,7 +268,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
                     "timestamp(value) expects exactly one argument".to_string(),
                 ));
             }
-            let value = super::expr_to_string_literal(&args[0], "timestamp(value)")?;
+            let value = super::expr_to_string_literal(args[0], "timestamp(value)")?;
             let parsed = DateTime::parse_from_rfc3339(&value)
                 .map_err(|e| FireqlError::InvalidQuery(format!("Invalid timestamp: {e}")))?;
             Ok(SqlValue::Timestamp(parsed.with_timezone(&Utc)))

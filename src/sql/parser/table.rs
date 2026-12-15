@@ -136,16 +136,15 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
                     "Table alias column list",
                 ),
             ])?;
+            let alias_str = alias.as_ref().map(|a| a.name.value.clone());
             if let Some(tfa) = args {
                 let func_name = object_name_to_string(name);
                 if func_name.eq_ignore_ascii_case("collection_group") {
                     let spec = parse_collection_group_args(&tfa.args)?;
-                    let alias_str = alias.as_ref().map(|a| a.name.value.clone());
                     return Ok((spec, alias_str));
                 }
                 if func_name.eq_ignore_ascii_case("collection") {
                     let spec = parse_collection_args(&tfa.args)?;
-                    let alias_str = alias.as_ref().map(|a| a.name.value.clone());
                     return Ok((spec, alias_str));
                 }
                 return Err(FireqlError::Unsupported(format!(
@@ -154,7 +153,6 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
             }
 
             let collection = parse_object_name(name)?;
-            let alias_str = alias.as_ref().map(|a| a.name.value.clone());
             Ok((collection, alias_str))
         }
         other => Err(FireqlError::Unsupported(format!(

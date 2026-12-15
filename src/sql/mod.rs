@@ -191,14 +191,13 @@ pub(crate) fn split_path(raw: &str, kind: PathKind) -> Result<Vec<&str>> {
 }
 
 pub fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<String>)> {
-    let segments = split_path(raw, PathKind::Collection)?;
-    let collection_id = segments.last().unwrap().to_string();
-    let parent_path = if segments.len() == 1 {
-        None
-    } else {
-        Some(segments[..segments.len() - 1].join("/"))
-    };
-    Ok((collection_id, parent_path))
+    split_path(raw, PathKind::Collection)?;
+    Ok(match raw.rsplit_once('/') {
+        Some((parent_path, collection_id)) => {
+            (collection_id.to_string(), Some(parent_path.to_string()))
+        }
+        None => (raw.to_string(), None),
+    })
 }
 
 /// Builds a Firestore field path, backtick-quoting segments that are not

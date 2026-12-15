@@ -86,7 +86,7 @@ pub(super) async fn execute_select(
         return execute_join_select(db, &stmt).await;
     }
 
-    match &stmt.projection {
+    match stmt.projection {
         SelectProjection::All | SelectProjection::Fields(_) => {
             let rows: Vec<DocOutput> = stream_select_rows(db, &stmt).await?.try_collect().await?;
             Ok(FireqlOutput::Rows(rows))
