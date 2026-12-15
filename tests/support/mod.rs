@@ -16,6 +16,7 @@ pub fn unique_suffix() -> String {
 pub fn project_id() -> String {
     env::var("FIRESTORE_PROJECT_ID")
         .or_else(|_| env::var("GOOGLE_CLOUD_PROJECT"))
+        .or_else(|_| env::var("GCLOUD_PROJECT"))
         .unwrap_or_else(|_| "fireql-emulator".to_string())
 }
 

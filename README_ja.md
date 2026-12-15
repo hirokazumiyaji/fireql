@@ -54,6 +54,15 @@ cat query.sql | fireql --project-id my-project
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
 ```
 
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
+
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）

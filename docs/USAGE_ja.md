@@ -31,10 +31,19 @@ cat query.sql | ./target/release/fireql --project-id my-project
 | `--project-id` | GCP プロジェクト ID（必須。環境変数 `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` でも可） |
 | `--database-id` | Firestore database ID（省略時は `(default)`） |
 | `--credentials` | 認証情報の JSON ファイルのパス |
-| `--sql` | SQL を直接渡す（省略時は stdin から読む） |
+| `--sql` | SQL を直接渡す（省略時は stdin から読む。stdin が端末の場合はエラー） |
 | `--pretty` | JSON を整形出力 |
 | `--format` | 出力フォーマット（`json`（既定）/ `csv` / `table`） |
-| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1） |
+| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1。1 以上を指定） |
+
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
 
 ### 認証
 

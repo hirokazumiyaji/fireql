@@ -31,10 +31,19 @@ cat query.sql | ./target/release/fireql --project-id my-project
 | `--project-id` | GCP project ID (required; can also use env vars `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`) |
 | `--database-id` | Firestore database ID (defaults to `(default)`) |
 | `--credentials` | Path to a credentials JSON file |
-| `--sql` | SQL query string (reads from stdin if omitted) |
+| `--sql` | SQL query string (reads from stdin if omitted; an error when stdin is a terminal) |
 | `--pretty` | Pretty-print JSON output |
 | `--format` | Output format (`json` (default) / `csv` / `table`) |
-| `--batch-parallelism` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1) |
+| `--batch-parallelism` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1; must be at least 1) |
+
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (also when the output reader closes early, e.g. `fireql ... \| head`) |
+| `1` | Any other error |
+| `2` | Invalid command-line arguments |
+| `3` | Partial failure: a batch write failed after some writes were already committed |
 
 ### Authentication
 
