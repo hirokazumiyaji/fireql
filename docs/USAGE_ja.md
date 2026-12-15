@@ -274,7 +274,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:
