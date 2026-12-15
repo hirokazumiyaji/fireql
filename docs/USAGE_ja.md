@@ -30,16 +30,27 @@ cat query.sql | ./target/release/fireql --project-id my-project
 |---|---|
 | `--project-id` | GCP プロジェクト ID（必須。環境変数 `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` でも可） |
 | `--database-id` | Firestore database ID（省略時は `(default)`） |
-| `--credentials` | サービスアカウント JSON のパス |
-| `--sql` | SQL を直接渡す（省略時は stdin から読む） |
+| `--credentials` | 認証情報の JSON ファイルのパス |
+| `--sql` | SQL を直接渡す（省略時は stdin から読む。stdin が端末の場合はエラー） |
 | `--pretty` | JSON を整形出力 |
 | `--format` | 出力フォーマット（`json`（既定）/ `csv` / `table`） |
-| `--batch-parallelism` | UPDATE/DELETE のバッチ並列度（既定 1） |
+| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1。1 以上を指定） |
+
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
 
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
+
+Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
 
 ## 2. ライブラリ
 
@@ -60,6 +71,43 @@ let output = fireql.execute("SELECT * FROM users LIMIT 5").await?;
 
 // JSON 出力
 println!("{}", serde_json::to_string_pretty(&output)?);
+```
+
+### 設定
+
+`FireqlConfig::new(project_id)` はビルダーを返します。認証系のメソッドは、後から呼んだものが前の設定を上書きします。どれも指定しない場合は ADC を使います。
+
+| メソッド | 説明 |
+|---|---|
+| `with_database_id(id)` | Firestore database ID（省略時は `(default)`） |
+| `with_credentials_path(path)` | サービスアカウント JSON キーファイルのパス |
+| `with_credentials_json(json)` | 認証情報の JSON 文字列（`service_account` / `authorized_user` / `impersonated_service_account` / `external_account`。`type` が無い場合は `service_account` として扱う） |
+| `with_authorized_user(client_id, client_secret, refresh_token)` | OAuth ユーザー認証情報（自動でリフレッシュ） |
+| `with_access_token(token)` | 発行済みの OAuth アクセストークンを Bearer として送る。リフレッシュと有効期限の管理は呼び出し側の責任 |
+| `with_emulator_host(host)` | `FIRESTORE_EMULATOR_HOST` を設定せずに Firestore エミュレータ（`host:port` または URL）へ接続する。認証情報を明示しない場合は、エミュレータが認証を行わないためダミーのトークンを送る |
+| `with_batch_parallelism(n)` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1、最小 1） |
+
+### ストリーミング
+
+`Fireql::execute_stream(&self, sql: &str) -> Result<FireqlStream<'_>>` は、単純な SELECT の行をドキュメントの到着順にストリームで返します。結果の件数によらずメモリ使用量は一定です。
+
+- `FireqlStream::Rows(stream)`: JOIN や集計を含まない SELECT の場合。`Stream<Item = Result<DocOutput>>` です
+- `FireqlStream::Completed(output)`: それ以外の文の場合。`execute` と同じ `FireqlOutput` です
+
+ストリームの行は、次の関数で書き出せます。どちらも 1 行ごとに flush します。
+
+- `write_csv_rows_stream(rows, out).await` — CSV。ヘッダは先頭行のフィールド
+- `write_json_rows_stream(rows, out, pretty).await` — `execute` の結果をシリアライズしたものと同じ JSON 配列
+
+`rows` は `Stream<Item = Result<DocOutput>> + Unpin`、`out` は `std::io::Write` を実装する任意の型です。`write_csv_rows(&rows, out)` は、メモリ上にある行（`&[DocOutput]`）を書き出す同期版です。全行が揃っているため、ヘッダは全行のフィールドの union になります。
+
+```rust
+use fireql::{write_csv_rows_stream, FireqlStream};
+
+match fireql.execute_stream("SELECT * FROM users").await? {
+    FireqlStream::Rows(rows) => write_csv_rows_stream(rows, std::io::stdout().lock()).await?,
+    FireqlStream::Completed(output) => println!("{}", serde_json::to_string(&output)?),
+}
 ```
 
 ### FireqlValue による型付きアクセス
@@ -110,14 +158,16 @@ match output {
 | `Null` | Null | `{"_firestore_type": "null"}` |
 | `Boolean(bool)` | Boolean | `{"_firestore_type": "boolean", "value": true}` |
 | `Integer(i64)` | Integer | `{"_firestore_type": "integer", "value": 123}` |
-| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}` |
+| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}`（非有限値は文字列 `"NaN"` / `"Infinity"` / `"-Infinity"` で出力） |
 | `String(String)` | String | `{"_firestore_type": "string", "value": "hello"}` |
 | `Timestamp(DateTime<Utc>)` | Timestamp | `{"_firestore_type": "timestamp", "value": "..."}` |
-| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "..."}` |
+| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "users/u1"}`（`documents` からの相対パス。配列・マップの中も同様） |
 | `GeoPoint { latitude, longitude }` | GeoPoint | `{"_firestore_type": "geopoint", "latitude": ..., "longitude": ...}` |
 | `Bytes(Vec<u8>)` | Bytes | `{"_firestore_type": "bytes", "value": [...]}` |
 | `Array(Vec<FireqlValue>)` | Array | `{"_firestore_type": "array", "value": [...]}` |
-| `Map(HashMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+| `Map(BTreeMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+
+マップのキーとドキュメントのフィールドはキーの昇順で出力されるため、JSON 出力は決定的です。fireql が扱えない型の Firestore 値（パイプライン専用の値など）は `Unsupported` エラーになります。
 
 ## 3. SQL 対応範囲
 
@@ -126,8 +176,9 @@ match output {
 - `SELECT * FROM <collection>`
 - `SELECT field1, field2 FROM <collection>`
 - `FROM collection('相対パス')` — `documents` からの相対パスで、末尾がコレクション ID になる奇数セグメント（例: `posts`、`users/user1/posts`）。`collection('posts')` はトップレベル `posts` と同じ。
-- `FROM collection_group('name')` に対応
+- `FROM collection_group('name')` に対応（`name` は `/` を含まないコレクション ID）
 - `WHERE` / `ORDER BY` / `LIMIT`
+- ダブルクォートで囲んだ識別子は 1 つのフィールドパスのセグメントとして扱う。`"first-name"` はフィールド `first-name` を、`"a.b"` はトップレベルのフィールド `a.b` を読む（`a.b` はマップ `a` の中のフィールド `b` を読む）
 
 ### UPDATE / DELETE
 
@@ -136,7 +187,11 @@ match output {
 - `DELETE FROM collection_group('name') WHERE ...`
 - `DELETE FROM collection('...') WHERE ...`
 
-`WHERE` は必須です。
+`WHERE` は必須です。`SET profile.age = 30` のようなドット区切りのフィールドはネストしたマップのフィールドを更新し、同じマップ内の他のフィールドは保持されます。
+
+`UPDATE` は存在するドキュメントにのみ書き込みます。一致したドキュメントが書き込み前に削除された場合は、再作成されずに `NOT_FOUND` で失敗します。その件数は `affected` に含まれず、ステートメントは部分失敗として報告されます。
+
+SELECT / UPDATE / DELETE ではテーブル別名を使えます（`FROM users u`、`UPDATE users u`）。JOIN 以外では、WHERE / ORDER BY / SELECT / SET のフィールド先頭の `別名.`（別名がなければ `<collection>.`）は取り除かれ、`u.name` はトップレベルのフィールド `name` を指します。
 
 ### INSERT SELECT
 
@@ -144,12 +199,14 @@ match output {
 - `INSERT INTO collection('...') SELECT * FROM collection('...') WHERE ...`
 - `INSERT INTO <collection> (__name__, field1) SELECT __name__, field1 FROM <collection> WHERE ...`
 
-`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。
+`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。ドット区切りの destination column / source field（例: `(archive.age) SELECT profile.age`）はネストしたマップのフィールドとして読み書きします。
 
 ### JOIN
 
-- `INNER JOIN` / `LEFT JOIN` に対応
+- `INNER JOIN` / `LEFT JOIN` に対応。修飾なしの `JOIN` は `INNER JOIN` として扱います
 - 結合条件は等値（`=`）のみ。`ON left.field = right.field` の形式で、`__name__`（document ID）も結合キーに使えます
+- ON 句の一方は先行テーブル、もう一方は新しく結合するテーブルを参照する必要があります。未知の修飾名やテーブル別名の重複はエラーになります
+- `collection_group()` のテーブルの `__name__` での結合には対応していません。右側の `__name__` で結合する場合、document ID になり得ない左側のキー（文字列以外、空文字、`/` を含む文字列）はマッチしません
 - 複数の JOIN を連結できます。2 つ目以降の JOIN の ON 句では、それまでに結合したテーブル（右側テーブルを含む）を左辺に参照でき、`o.__name__` のように先行テーブルの document ID も結合キーに使えます
 - 結合は **クライアント側** で実行されます。左側のクエリ結果から結合キーを集め、右側を `IN`（最大 30 件ずつ分割）で取得してハッシュ結合します
 - 出力フィールドはテーブル別名（または collection ID）で接頭辞が付きます（例: `users.name`, `orders.amount`）。結合したテーブルの document ID は `{別名}.__name__` として出力されます
@@ -176,7 +233,7 @@ SELECT * FROM users u INNER JOIN orders o ON u.__name__ = o.user_id
 - `timestamp('RFC3339')` 例: `timestamp('2024-01-01T00:00:00Z')`, `timestamp('2025-01-01T00:00:00+09:00')`
 - `CURRENT_TIMESTAMP`（または `current_timestamp()`）
 
-> `ref('collection/doc')` は実行時のプロジェクト/DB の `documents` パスに展開されます。
+> `ref('collection/doc')` は実行時のプロジェクト/DB の `documents` パスに展開されます。相対パスは、空でないセグメントが偶数個で、先頭に `/` を付けません。
 > これらの値関数は `WHERE` だけでなく `UPDATE SET` の値にも使えます。
 > `CURRENT_TIMESTAMP` は `UPDATE SET` では serverTimestamp に変換され、それ以外では実行時の現在時刻として扱われます。
 
@@ -213,7 +270,7 @@ SELECT AVG(score) FROM users WHERE active = true;
       },
       "profile_ref": {
         "_firestore_type": "reference",
-        "value": "projects/my-project/databases/(default)/documents/profiles/user1"
+        "value": "profiles/user1"
       },
       "location": {
         "_firestore_type": "geopoint",
@@ -243,21 +300,17 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 ### CSV / Table
 
-- `--format csv`: ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）。後続行だけが持つフィールドは列に出ません
-- `--format table`: 表示用のため全行のフィールド union をバッファリングします
-- ライブラリから CSV を逐次書き出す場合は `write_csv_rows` を使えます
+- `--format csv`: ストリーミングされる SELECT（単一コレクション、JOIN なし）では、ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）です。後続行だけが持つフィールドは列に出ません。JOIN などバッファ済みの結果では全行のフィールド union を使います
+- `--format table`: 表示用のため全行のフィールド union をバッファリングします。セルからは制御文字（改行とタブを除く）と、Bidi 制御（U+202E）などの Unicode 書式文字を除去します
+- ライブラリからは、バッファ済みの行を `write_csv_rows`（union ヘッダ）で CSV に書き出せます。行を逐次書き出す場合は `execute_stream` と `write_csv_rows_stream`（先頭行ヘッダ）/ `write_json_rows_stream` を使えます（[ストリーミング](#ストリーミング) を参照）
 
 ## 7. Firestore 制約（実装で検証）
 
 - `UPDATE` / `DELETE` は `WHERE` 必須
+- `SELECT` / `SET` / `ORDER BY` のフィールドと集約のエイリアスは重複不可。`SET __name__` も不可
 - `INSERT SELECT` の source は通常 collection または `collection('...')` のみ対応
 - `INSERT SELECT` は `VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source 非対応
-- 不等号（`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`）がある場合、最初の `ORDER BY` が同じフィールドである必要がある
-- `IN` は最大 30 件、`NOT IN` は最大 10 件まで
-- `NOT IN` は `IN` / `!=` と併用不可
-- `array_contains` / `array_contains_any` は同時に1つまで
-- `array_contains_any` は `IN` / `NOT IN` と併用不可
-- `array_contains_any` の要素数は最大 30 件
+- `WHERE` のフィルタ制限（例: 選言標準形で最大 30 分岐、`NOT IN` は最大 10 件、`NOT IN` と `IN` / `OR` / `!=` の併用不可）は Firestore 自身が検証し、Firestore エラーとして返す。[クエリの制限](https://cloud.google.com/firestore/native/docs/query-data/queries#limitations) を参照
 - 集約は通常フィールドと混在不可（`SELECT name, COUNT(*)` は不可）
 - `JOIN` は `INNER` / `LEFT` のみ、結合条件は等値のみ
 - `JOIN` と `ORDER BY` / `LIMIT` / 集約は併用不可
@@ -274,7 +327,7 @@ CI（`.github/workflows/ci.yml`）では Emulator を起動したうえで `carg
 1. ツールチェーンを入れる（任意だが推奨）:
 
 ```bash
-mise install   # Rust + Java (Temurin 21)。Emulator 起動に Java が必要
+mise install   # Rust + Java (Temurin 25)。Emulator 起動に Java が必要
 ```
 
 2. Firestore Emulator を起動する:
@@ -290,7 +343,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 固定の e2e データを投入する場合は `fixtures/emulator-e2e.json` を `fireql-emulator-seed` で流し込みます。
@@ -298,7 +351,7 @@ cargo test --test emulator --test e2e_seed
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 投入後にそのまま使えるクエリ:

@@ -1,8 +1,9 @@
+use crate::error::FireqlError;
 use gcloud_sdk::google::firestore::v1::value::ValueType;
 use gcloud_sdk::google::firestore::v1::Value;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FireqlValue {
@@ -16,12 +17,12 @@ pub enum FireqlValue {
     Reference(String),
     GeoPoint { latitude: f64, longitude: f64 },
     Array(Vec<FireqlValue>),
-    Map(HashMap<String, FireqlValue>),
+    Map(BTreeMap<String, FireqlValue>),
 }
 
 impl FireqlValue {
-    pub(crate) fn from_proto(value: Value) -> Self {
-        match value.value_type {
+    pub(crate) fn from_proto(value: Value) -> crate::error::Result<Self> {
+        Ok(match value.value_type {
             None | Some(ValueType::NullValue(_)) => Self::Null,
             Some(ValueType::BooleanValue(b)) => Self::Boolean(b),
             Some(ValueType::IntegerValue(i)) => Self::Integer(i),
@@ -34,17 +35,19 @@ impl FireqlValue {
                 latitude: g.latitude,
                 longitude: g.longitude,
             },
-            Some(ValueType::ArrayValue(arr)) => {
-                Self::Array(arr.values.into_iter().map(Self::from_proto).collect())
-            }
-            Some(ValueType::MapValue(map)) => Self::Map(
-                map.fields
+            Some(ValueType::ArrayValue(arr)) => Self::Array(
+                arr.values
                     .into_iter()
-                    .map(|(k, v)| (k, Self::from_proto(v)))
-                    .collect(),
+                    .map(Self::from_proto)
+                    .collect::<crate::error::Result<_>>()?,
             ),
-            _ => Self::Null,
-        }
+            Some(ValueType::MapValue(map)) => Self::Map(Self::from_document_fields(map.fields)?),
+            Some(other) => {
+                return Err(FireqlError::Unsupported(format!(
+                    "Firestore value type: {other:?}"
+                )))
+            }
+        })
     }
 
     /// Converts a Firestore / protobuf timestamp into `FireqlValue::Timestamp`.
@@ -59,10 +62,12 @@ impl FireqlValue {
         Self::Timestamp(dt)
     }
 
-    pub(crate) fn from_document_fields(fields: HashMap<String, Value>) -> HashMap<String, Self> {
+    pub(crate) fn from_document_fields(
+        fields: HashMap<String, Value>,
+    ) -> crate::error::Result<BTreeMap<String, Self>> {
         fields
             .into_iter()
-            .map(|(k, v)| (k, Self::from_proto(v)))
+            .map(|(k, v)| Ok((k, Self::from_proto(v)?)))
             .collect()
     }
 
@@ -71,6 +76,7 @@ impl FireqlValue {
             Self::Null => String::new(),
             Self::Boolean(b) => b.to_string(),
             Self::Integer(i) => i.to_string(),
+            Self::Double(d) if !d.is_finite() => non_finite_name(*d).to_string(),
             Self::Double(d) => d.to_string(),
             Self::String(s) => s.clone(),
             Self::Bytes(b) => {
@@ -84,6 +90,18 @@ impl FireqlValue {
                     .expect("structured value serialization cannot fail")
             }
         }
+    }
+}
+
+/// JSON has no NaN/Infinity literals (serde_json would emit `null`), so
+/// non-finite doubles are written as the JavaScript spellings instead.
+fn non_finite_name(d: f64) -> &'static str {
+    if d.is_nan() {
+        "NaN"
+    } else if d > 0.0 {
+        "Infinity"
+    } else {
+        "-Infinity"
     }
 }
 
@@ -110,6 +128,9 @@ impl Serialize for FireqlValue {
             }
             Self::Boolean(b) => typed_entry(serializer, "boolean", b),
             Self::Integer(i) => typed_entry(serializer, "integer", i),
+            Self::Double(d) if !d.is_finite() => {
+                typed_entry(serializer, "double", non_finite_name(*d))
+            }
             Self::Double(d) => typed_entry(serializer, "double", d),
             Self::String(s) => typed_entry(serializer, "string", s),
             Self::Timestamp(dt) => typed_entry(
@@ -151,13 +172,8 @@ fn plain_json_value(v: &FireqlValue) -> serde_json::Value {
         FireqlValue::Null => serde_json::Value::Null,
         FireqlValue::Boolean(b) => serde_json::Value::from(*b),
         FireqlValue::Integer(i) => serde_json::Value::from(*i),
-        FireqlValue::Double(d) => {
-            if d.is_finite() {
-                serde_json::json!(*d)
-            } else {
-                serde_json::Value::from(d.to_string())
-            }
-        }
+        FireqlValue::Double(d) if !d.is_finite() => serde_json::Value::from(non_finite_name(*d)),
+        FireqlValue::Double(d) => serde_json::json!(*d),
         FireqlValue::String(s) => serde_json::Value::from(s.as_str()),
         FireqlValue::Bytes(b) => {
             use base64::Engine;
@@ -166,7 +182,7 @@ fn plain_json_value(v: &FireqlValue) -> serde_json::Value {
         FireqlValue::Timestamp(dt) => {
             serde_json::Value::from(dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
         }
-        FireqlValue::Reference(r) => serde_json::Value::from(r.as_str()),
+        FireqlValue::Reference(r) => serde_json::Value::from(to_relative_path(r)),
         FireqlValue::GeoPoint {
             latitude,
             longitude,
@@ -354,10 +370,49 @@ mod tests {
 
     #[test]
     fn plain_string_map() {
-        let mut m = HashMap::new();
+        let mut m = BTreeMap::new();
         m.insert("key".to_string(), FireqlValue::Integer(42));
         let v = FireqlValue::Map(m);
         assert_eq!(v.to_plain_string(), r#"{"key":42}"#);
+    }
+
+    #[test]
+    fn non_finite_doubles_serialize_as_named_strings() {
+        for (d, name) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ] {
+            let typed = serde_json::to_value(FireqlValue::Double(d)).unwrap();
+            assert_eq!(
+                typed,
+                serde_json::json!({"_firestore_type": "double", "value": name})
+            );
+            assert_eq!(FireqlValue::Double(d).to_plain_string(), name);
+            let array = FireqlValue::Array(vec![FireqlValue::Double(d)]);
+            assert_eq!(array.to_plain_string(), format!(r#"["{name}"]"#));
+        }
+    }
+
+    #[test]
+    fn plain_string_reference_in_array_and_map_uses_relative_path() {
+        let reference =
+            FireqlValue::Reference("projects/p/databases/(default)/documents/users/u1".to_string());
+        let array = FireqlValue::Array(vec![reference.clone()]);
+        assert_eq!(array.to_plain_string(), r#"["users/u1"]"#);
+        let map = FireqlValue::Map(BTreeMap::from([("ref".to_string(), reference)]));
+        assert_eq!(map.to_plain_string(), r#"{"ref":"users/u1"}"#);
+    }
+
+    #[test]
+    fn from_proto_rejects_unknown_value_type() {
+        let value = Value {
+            value_type: Some(ValueType::FieldReferenceValue("name".to_string())),
+        };
+        assert!(matches!(
+            FireqlValue::from_proto(value),
+            Err(FireqlError::Unsupported(_))
+        ));
     }
 
     #[test]
