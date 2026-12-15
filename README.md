@@ -53,6 +53,15 @@ Use `--batch-parallelism` to parallelize batch writes for INSERT SELECT/UPDATE/D
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
 ```
 
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (also when the output reader closes early, e.g. `fireql ... \| head`) |
+| `1` | Any other error |
+| `2` | Invalid command-line arguments |
+| `3` | Partial failure: a batch write failed after some writes were already committed |
+
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)

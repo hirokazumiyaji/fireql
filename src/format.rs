@@ -153,7 +153,12 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
 }
 
 fn csv_error(e: csv::Error) -> crate::error::FireqlError {
-    crate::error::FireqlError::Format(e.to_string())
+    let message = e.to_string();
+    match e.into_kind() {
+        // Keep the io::ErrorKind so the CLI can recognize a closed pipe.
+        csv::ErrorKind::Io(err) => crate::error::FireqlError::Io(err),
+        _ => crate::error::FireqlError::Format(message),
+    }
 }
 
 /// Writes SELECT rows as CSV using the first row's field set as the header.
@@ -200,8 +205,8 @@ fn csv_header(field_names: &[String]) -> Vec<String> {
 }
 
 fn flush_csv<W: std::io::Write>(wtr: &mut csv::Writer<W>) -> Result<()> {
-    wtr.flush()
-        .map_err(|e| crate::error::FireqlError::Format(e.to_string()))
+    wtr.flush()?;
+    Ok(())
 }
 
 /// Streams SELECT rows as CSV as they arrive, flushing after every row so
