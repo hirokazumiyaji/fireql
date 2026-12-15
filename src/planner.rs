@@ -11,11 +11,8 @@ use firestore::{
 };
 use serde::Serialize;
 
-// Firestore disjunction value limits. `in` and `array-contains-any` allow 30,
-// but `not-in` is stricter at 10.
+// Firestore's maximum number of `in` comparison values.
 pub(crate) const MAX_IN_VALUES: usize = 30;
-pub(crate) const MAX_NOT_IN_VALUES: usize = 10;
-pub(crate) const MAX_ARRAY_CONTAINS_ANY_VALUES: usize = 30;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannedSelect {
@@ -42,8 +39,6 @@ pub fn plan_select(
     return_only_fields: Option<&[String]>,
     documents_path: Option<&str>,
 ) -> Result<PlannedSelect> {
-    validate_query_constraints(filter, order_by)?;
-
     let collection_id = firestore_query_collection(collection);
     let all_descendants = collection.is_group;
 
@@ -116,10 +111,6 @@ pub fn plan_aggregation(
         aggregations: aggregations.to_vec(),
     })
 }
-
-mod validate;
-
-use validate::validate_query_constraints;
 
 pub fn build_filter(
     fb: &FirestoreQueryFilterBuilder,
@@ -311,226 +302,68 @@ mod tests {
         assert!(plan.all_descendants);
     }
 
-    #[test]
-    fn inequality_without_order_by_is_allowed() {
-        let filter = FilterExpr::Compare {
-            field: "age".to_string(),
-            op: CompareOp::Gt,
-            value: SqlValue::Literal(JsonValue::from(10)),
-        };
-        let result = plan_select(&collection(), Some(&filter), &[], None, None, None);
-        assert!(result.is_ok());
+    fn compare(field: &str, op: CompareOp, value: i64) -> FilterExpr {
+        FilterExpr::Compare {
+            field: field.to_string(),
+            op,
+            value: SqlValue::Literal(JsonValue::from(value)),
+        }
+    }
+
+    fn in_list(field: &str, values: &[i64]) -> FilterExpr {
+        FilterExpr::InList {
+            field: field.to_string(),
+            values: values
+                .iter()
+                .map(|v| SqlValue::Literal(JsonValue::from(*v)))
+                .collect(),
+            negated: false,
+        }
+    }
+
+    fn order_by(field: &str) -> Vec<OrderBy> {
+        vec![OrderBy {
+            field: field.to_string(),
+            direction: OrderDirection::Asc,
+        }]
     }
 
     #[test]
-    fn inequality_requires_matching_first_order_by() {
-        let filter = FilterExpr::Compare {
-            field: "age".to_string(),
-            op: CompareOp::GtEq,
-            value: SqlValue::Literal(JsonValue::from(10)),
-        };
-        let order_by = vec![OrderBy {
-            field: "name".to_string(),
-            direction: OrderDirection::Asc,
-        }];
-        let err =
-            plan_select(&collection(), Some(&filter), &order_by, None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
+    fn or_of_in_filters_under_and_is_allowed() {
+        let filter = FilterExpr::And(vec![
+            compare("a", CompareOp::Gt, 1),
+            FilterExpr::Or(vec![in_list("b", &[1]), in_list("c", &[2])]),
+        ]);
+        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
     }
 
     #[test]
-    fn inequality_allows_matching_order_by() {
-        let filter = FilterExpr::Compare {
-            field: "age".to_string(),
-            op: CompareOp::Lt,
-            value: SqlValue::Literal(JsonValue::from(10)),
-        };
-        let order_by = vec![OrderBy {
-            field: "age".to_string(),
-            direction: OrderDirection::Asc,
-        }];
-        let plan = plan_select(&collection(), Some(&filter), &order_by, None, None, None);
+    fn multiple_in_filters_in_same_and_are_allowed() {
+        let filter = FilterExpr::And(vec![in_list("a", &[1, 2]), in_list("b", &[3, 4])]);
+        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
+    }
+
+    #[test]
+    fn inequality_filters_on_multiple_fields_are_allowed() {
+        let filter = FilterExpr::And(vec![
+            compare("a", CompareOp::Gt, 1),
+            compare("b", CompareOp::Lt, 2),
+        ]);
+        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
+    }
+
+    #[test]
+    fn inequality_with_order_by_on_other_field_is_allowed() {
+        let filter = compare("a", CompareOp::Gt, 1);
+        let plan = plan_select(
+            &collection(),
+            Some(&filter),
+            &order_by("b"),
+            None,
+            None,
+            None,
+        );
         assert!(plan.is_ok());
-    }
-
-    #[test]
-    fn inequality_single_field_only() {
-        let filter = FilterExpr::And(vec![
-            FilterExpr::Compare {
-                field: "age".to_string(),
-                op: CompareOp::Gt,
-                value: SqlValue::Literal(JsonValue::from(10)),
-            },
-            FilterExpr::Compare {
-                field: "score".to_string(),
-                op: CompareOp::Lt,
-                value: SqlValue::Literal(JsonValue::from(5)),
-            },
-        ]);
-        let order_by = vec![OrderBy {
-            field: "age".to_string(),
-            direction: OrderDirection::Asc,
-        }];
-        let err =
-            plan_select(&collection(), Some(&filter), &order_by, None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn or_branches_allow_independent_in_filters() {
-        // Each OR branch gets its own disjunction budget, so two IN filters
-        // on different fields are valid when they live in separate branches.
-        let filter = FilterExpr::Or(vec![
-            FilterExpr::InList {
-                field: "status".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("a"))],
-                negated: false,
-            },
-            FilterExpr::InList {
-                field: "role".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("b"))],
-                negated: false,
-            },
-        ]);
-        let result = plan_select(&collection(), Some(&filter), &[], None, None, None);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn multiple_in_in_same_and_still_rejected() {
-        let filter = FilterExpr::And(vec![
-            FilterExpr::InList {
-                field: "status".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("a"))],
-                negated: false,
-            },
-            FilterExpr::InList {
-                field: "role".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("b"))],
-                negated: false,
-            },
-        ]);
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn in_values_limit() {
-        let filter = FilterExpr::InList {
-            field: "age".to_string(),
-            values: (0..31)
-                .map(|v| SqlValue::Literal(JsonValue::from(v)))
-                .collect(),
-            negated: false,
-        };
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn in_allows_up_to_thirty_values() {
-        let filter = FilterExpr::InList {
-            field: "age".to_string(),
-            values: (0..30)
-                .map(|v| SqlValue::Literal(JsonValue::from(v)))
-                .collect(),
-            negated: false,
-        };
-        let result = plan_select(&collection(), Some(&filter), &[], None, None, None);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn not_in_still_limited_to_ten_values() {
-        let filter = FilterExpr::InList {
-            field: "age".to_string(),
-            values: (0..11)
-                .map(|v| SqlValue::Literal(JsonValue::from(v)))
-                .collect(),
-            negated: true,
-        };
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn array_contains_any_allows_up_to_thirty_values() {
-        let filter = FilterExpr::ArrayContainsAny {
-            field: "tags".to_string(),
-            values: (0..30)
-                .map(|v| SqlValue::Literal(JsonValue::from(v)))
-                .collect(),
-        };
-        let result = plan_select(&collection(), Some(&filter), &[], None, None, None);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn not_in_conflicts_with_not_equal() {
-        let filter = FilterExpr::And(vec![
-            FilterExpr::InList {
-                field: "status".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("a"))],
-                negated: true,
-            },
-            FilterExpr::Compare {
-                field: "score".to_string(),
-                op: CompareOp::NotEq,
-                value: SqlValue::Literal(JsonValue::from(1)),
-            },
-        ]);
-        let order_by = vec![OrderBy {
-            field: "status".to_string(),
-            direction: OrderDirection::Asc,
-        }];
-        let err =
-            plan_select(&collection(), Some(&filter), &order_by, None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn multiple_in_not_allowed() {
-        let filter = FilterExpr::And(vec![
-            FilterExpr::InList {
-                field: "status".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("a"))],
-                negated: false,
-            },
-            FilterExpr::InList {
-                field: "role".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("b"))],
-                negated: false,
-            },
-        ]);
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn array_contains_any_requires_values() {
-        let filter = FilterExpr::ArrayContainsAny {
-            field: "tags".to_string(),
-            values: vec![],
-        };
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn array_contains_any_conflicts_with_in() {
-        let filter = FilterExpr::And(vec![
-            FilterExpr::ArrayContainsAny {
-                field: "tags".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("a"))],
-            },
-            FilterExpr::InList {
-                field: "status".to_string(),
-                values: vec![SqlValue::Literal(JsonValue::from("b"))],
-                negated: false,
-            },
-        ]);
-        let err = plan_select(&collection(), Some(&filter), &[], None, None, None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
     }
 
     #[test]

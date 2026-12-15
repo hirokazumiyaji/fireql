@@ -310,12 +310,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 - A field cannot be repeated in `SELECT`, `SET`, `ORDER BY`, or among aggregation aliases, and `SET __name__` is not allowed
 - `INSERT SELECT` sources must be normal collections or `collection('...')`
 - `INSERT SELECT` does not support `VALUES`, `UPSERT`, aggregation, JOIN, or `collection_group()` sources
-- When using inequality operators (`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`), the first `ORDER BY` field must match the inequality field
-- `IN` supports up to 30 values, `NOT IN` up to 10
-- `NOT IN` cannot be combined with `IN` or `!=`
-- Only one `array_contains` / `array_contains_any` filter at a time
-- `array_contains_any` cannot be combined with `IN` / `NOT IN`
-- `array_contains_any` supports up to 30 values
+- `WHERE` filter limits (for example, at most 30 disjunctions in disjunctive normal form, `NOT IN` up to 10 values, `NOT IN` not combinable with `IN` / `OR` / `!=`) are enforced by Firestore itself and reported as Firestore errors. See [Query limitations](https://cloud.google.com/firestore/native/docs/query-data/queries#limitations)
 - Aggregations cannot be mixed with regular fields (`SELECT name, COUNT(*)` is not allowed)
 - `JOIN` supports `INNER` / `LEFT` only, with equality join conditions only
 - `JOIN` cannot be combined with `ORDER BY` / `LIMIT` / aggregation
