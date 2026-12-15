@@ -41,6 +41,8 @@ cat query.sql | ./target/release/fireql --project-id my-project
 - ADC (`gcloud auth application-default login`, etc.)
 - Service account JSON (`--credentials /path/to/key.json`)
 
+When an emulator is targeted (`FIRESTORE_EMULATOR_HOST` or `FireqlConfig::with_emulator_host`), configured credentials (`--credentials`, `with_credentials_*`, `with_authorized_user`, `with_access_token`) are ignored and a stub token is sent instead, so real credentials never go over the emulator's plain HTTP connection.
+
 ## 2. Library
 
 ### Basic Usage
