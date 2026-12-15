@@ -2,7 +2,7 @@ mod support;
 
 use fireql::FireqlOutput;
 use std::process::Command;
-use support::{open_fireql, project_id, should_skip};
+use support::{emulator_project_id, open_fireql};
 
 fn run_seed(project_id: &str) -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_fireql-emulator-seed"))
@@ -24,19 +24,13 @@ fn run_seed(project_id: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::test]
 async fn emulator_seed_provides_reusable_e2e_data() -> Result<(), Box<dyn std::error::Error>> {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+    let Some(project_id) = emulator_project_id() else {
         return Ok(());
-    }
-
-    let project_id = project_id();
+    };
     // 1st seed: inserts initial documents
     run_seed(&project_id)?;
 
-    let fireql = match open_fireql(&project_id).await {
-        Some(fireql) => fireql,
-        None => return Ok(()),
-    };
+    let fireql = open_fireql(&project_id).await?;
 
     // Mutate data to verify that the second seed actually updates (upserts) existing documents
     let update_sql = "UPDATE e2e_users SET score = 999, active = false WHERE name = 'Alice'";
