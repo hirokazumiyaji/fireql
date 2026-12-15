@@ -30,6 +30,11 @@ pub(super) async fn execute_insert_select(
         Some(db.get_documents_path().as_str()),
     )?;
 
+    let collection_path = insert_collection_path(db, &stmt.collection);
+    let collection_path = collection_path.as_str();
+    let columns = stmt.columns.as_deref();
+    let projection = &stmt.source.projection;
+
     // Stream the source query and write in BATCH_LIMIT-sized chunks so the
     // full source collection is never held in memory at once.
     let chunk_stream = stream_planned_select(db, planned)
@@ -39,37 +44,30 @@ pub(super) async fn execute_insert_select(
             Ok(docs) => Ok(docs),
             Err(err) => Err(FireqlError::from(err.1)),
         })
-        .map(|chunk_result| {
-            let db = db.clone();
-            let collection = stmt.collection.clone();
-            let columns = stmt.columns.clone();
-            let projection = stmt.source.projection.clone();
-            async move {
-                let chunk = chunk_result?;
-                let parent = insert_parent_path(&db, &collection);
-                let mut writes = Vec::with_capacity(chunk.len());
+        .map(|chunk_result| async move {
+            let chunk = chunk_result?;
+            let mut writes = Vec::with_capacity(chunk.len());
 
-                for doc in chunk {
-                    let parts = build_insert_select_parts(doc, columns.as_deref(), &projection)?;
-                    let id = parts.id.unwrap_or_else(generate_document_id);
-                    let insert_doc = Document {
-                        name: format!("{parent}/{}/{}", collection.collection_id, id),
-                        fields: parts.fields,
-                        create_time: None,
-                        update_time: None,
-                    };
-                    writes.push(Write {
-                        update_mask: None,
-                        update_transforms: vec![],
-                        current_document: Some(Precondition {
-                            condition_type: Some(precondition::ConditionType::Exists(false)),
-                        }),
-                        operation: Some(write::Operation::Update(insert_doc)),
-                    });
-                }
-
-                write_batch(&db, writes).await
+            for doc in chunk {
+                let parts = build_insert_select_parts(doc, columns, projection)?;
+                let id = parts.id.unwrap_or_else(generate_document_id);
+                let insert_doc = Document {
+                    name: format!("{collection_path}/{id}"),
+                    fields: parts.fields,
+                    create_time: None,
+                    update_time: None,
+                };
+                writes.push(Write {
+                    update_mask: None,
+                    update_transforms: vec![],
+                    current_document: Some(Precondition {
+                        condition_type: Some(precondition::ConditionType::Exists(false)),
+                    }),
+                    operation: Some(write::Operation::Update(insert_doc)),
+                });
             }
+
+            write_batch(db, writes).await
         })
         .buffer_unordered(batch_parallelism);
 
@@ -88,10 +86,11 @@ fn insert_select_return_only_fields(projection: &SelectProjection) -> Option<Vec
     (!fields.is_empty()).then_some(fields)
 }
 
-fn insert_parent_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
+fn insert_collection_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
+    let collection_id = &collection.collection_id;
     match &collection.parent_path {
-        Some(parent) => format!("{}/{parent}", db.get_documents_path()),
-        None => db.get_documents_path().clone(),
+        Some(parent) => format!("{}/{parent}/{collection_id}", db.get_documents_path()),
+        None => format!("{}/{collection_id}", db.get_documents_path()),
     }
 }
 
@@ -117,12 +116,13 @@ fn build_insert_select_parts(
 
             for (target, source) in columns.iter().zip(source_fields) {
                 if target == "__name__" {
-                    id = Some(doc_id.clone());
+                    id = Some(doc_id.to_string());
                     continue;
                 }
 
                 if source == "__name__" {
-                    let value: firestore::FirestoreValue = JsonValue::String(doc_id.clone()).into();
+                    let value: firestore::FirestoreValue =
+                        JsonValue::String(doc_id.to_string()).into();
                     set_field_path(&mut fields, target, value.value);
                 } else if let Some(value) = get_field_path(&doc.fields, source) {
                     set_field_path(&mut fields, target, value.clone());

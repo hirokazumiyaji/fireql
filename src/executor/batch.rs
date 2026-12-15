@@ -1,4 +1,3 @@
-use super::doc_name::parse_doc_name;
 use super::field_path::set_field_path;
 use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
@@ -39,15 +38,13 @@ impl TryInto<Write> for FireqlWrite {
     }
 }
 
-#[derive(Clone)]
 pub(super) enum BatchOp {
     Update(UpdateParts),
     Delete,
 }
 
-#[derive(Clone)]
 pub(super) struct UpdateParts {
-    update_mask_fields: Vec<String>,
+    update_mask: DocumentMask,
     fields: HashMap<String, Value>,
     transforms: Vec<document_transform::FieldTransform>,
 }
@@ -79,7 +76,9 @@ pub(super) fn build_update_parts(
     }
 
     Ok(UpdateParts {
-        update_mask_fields,
+        update_mask: DocumentMask {
+            field_paths: update_mask_fields,
+        },
         fields,
         transforms,
     })
@@ -88,21 +87,33 @@ pub(super) fn build_update_parts(
 /// Requires the document to still exist so a document deleted between the
 /// match query and the write fails with NOT_FOUND instead of being recreated
 /// with only the SET fields.
-fn update_write(doc_path: &str, parts: &UpdateParts) -> Write {
+fn update_write(name: String, parts: &UpdateParts) -> Write {
     Write {
-        update_mask: Some(DocumentMask {
-            field_paths: parts.update_mask_fields.clone(),
-        }),
+        update_mask: Some(parts.update_mask.clone()),
         update_transforms: parts.transforms.clone(),
         current_document: Some(Precondition {
             condition_type: Some(precondition::ConditionType::Exists(true)),
         }),
         operation: Some(write::Operation::Update(Document {
-            name: doc_path.to_string(),
+            name,
             fields: parts.fields.clone(),
             create_time: None,
             update_time: None,
         })),
+    }
+}
+
+impl BatchOp {
+    fn write_for(&self, name: String) -> Write {
+        match self {
+            BatchOp::Update(parts) => update_write(name, parts),
+            BatchOp::Delete => Write {
+                update_mask: None,
+                update_transforms: vec![],
+                current_document: None,
+                operation: Some(write::Operation::Delete(name)),
+            },
+        }
     }
 }
 
@@ -266,27 +277,10 @@ pub(super) async fn execute_batch_write(
         .await?;
 
     let chunks = into_batches(doc_names);
-    let stream = stream::iter(chunks.into_iter().map(|chunk| {
-        let db = db.clone();
-        let op = op.clone();
-        async move {
-            let mut writes = Vec::with_capacity(chunk.len());
-            for name in &chunk {
-                let parts = parse_doc_name(name)?;
-                let parent = parts.parent_path(db.get_documents_path().as_str());
-                let doc_path = format!("{parent}/{}/{}", parts.collection, parts.id);
-                writes.push(match &op {
-                    BatchOp::Update(update_parts) => update_write(&doc_path, update_parts),
-                    BatchOp::Delete => Write {
-                        update_mask: None,
-                        update_transforms: vec![],
-                        current_document: None,
-                        operation: Some(write::Operation::Delete(doc_path)),
-                    },
-                });
-            }
-            write_batch(&db, writes).await
-        }
+    let op = &op;
+    let stream = stream::iter(chunks.into_iter().map(|chunk| async move {
+        let writes = chunk.into_iter().map(|name| op.write_for(name)).collect();
+        write_batch(db, writes).await
     }))
     .buffer_unordered(batch_parallelism);
 
@@ -308,7 +302,7 @@ mod tests {
 
         let parts = build_update_parts(&assignments, None).expect("parts");
 
-        assert!(parts.update_mask_fields.is_empty());
+        assert!(parts.update_mask.field_paths.is_empty());
         assert!(parts.fields.is_empty());
         assert_eq!(parts.transforms.len(), 1);
         assert_eq!(parts.transforms[0].field_path, "updated_at");
@@ -332,7 +326,7 @@ mod tests {
 
         let parts = build_update_parts(&assignments, None).expect("parts");
 
-        assert_eq!(parts.update_mask_fields, vec!["status".to_string()]);
+        assert_eq!(parts.update_mask.field_paths, vec!["status".to_string()]);
         assert_eq!(parts.fields.len(), 1);
         assert_eq!(
             parts.fields["status"].value_type,
@@ -357,7 +351,10 @@ mod tests {
 
         let parts = build_update_parts(&assignments, None).expect("parts");
 
-        assert_eq!(parts.update_mask_fields, vec!["profile.age".to_string()]);
+        assert_eq!(
+            parts.update_mask.field_paths,
+            vec!["profile.age".to_string()]
+        );
         let Some(ValueType::MapValue(profile)) = &parts.fields["profile"].value_type else {
             panic!("expected profile map, got {:?}", parts.fields);
         };
@@ -391,7 +388,7 @@ mod tests {
         let writer = db.create_simple_batch_writer().await.expect("writer");
         let mut batch = writer.new_batch();
         batch
-            .add(FireqlWrite(update_write(&doc_path, &parts)))
+            .add(FireqlWrite(update_write(doc_path, &parts)))
             .expect("add");
         let response = batch.write().await.expect("batch write");
 
@@ -405,6 +402,53 @@ mod tests {
             .await
             .expect("get");
         assert!(doc.is_none(), "missing document must not be created");
+    }
+
+    #[test]
+    fn update_write_targets_document_name_with_shared_parts() {
+        let assignments = vec![
+            (
+                "status".to_string(),
+                SqlValue::Literal(JsonValue::String("active".to_string())),
+            ),
+            ("updated_at".to_string(), SqlValue::CurrentTimestamp),
+        ];
+        let op = BatchOp::Update(build_update_parts(&assignments, None).expect("parts"));
+        let name = "projects/p/databases/(default)/documents/users/u1/orders/o1";
+
+        let write = op.write_for(name.to_string());
+
+        assert_eq!(
+            write.update_mask.expect("mask").field_paths,
+            vec!["status".to_string()]
+        );
+        assert_eq!(write.update_transforms.len(), 1);
+        assert_eq!(
+            write.current_document,
+            Some(Precondition {
+                condition_type: Some(precondition::ConditionType::Exists(true)),
+            })
+        );
+        match write.operation {
+            Some(write::Operation::Update(doc)) => {
+                assert_eq!(doc.name, name);
+                assert_eq!(
+                    doc.fields["status"].value_type,
+                    Some(ValueType::StringValue("active".to_string()))
+                );
+            }
+            other => panic!("expected update operation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delete_write_targets_document_name() {
+        let name = "projects/p/databases/(default)/documents/users/u1";
+
+        assert_eq!(
+            BatchOp::Delete.write_for(name.to_string()),
+            delete_write(name)
+        );
     }
 
     fn status(code: i32, message: &str) -> Status {
