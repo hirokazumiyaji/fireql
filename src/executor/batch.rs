@@ -7,7 +7,9 @@ use crate::sql::{CollectionSpec, FilterExpr, OrderBy, SqlValue};
 use firestore::errors::FirestoreError;
 use firestore::{firestore_document_from_map, FirestoreDb};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gcloud_sdk::google::firestore::v1::{document_transform, write, DocumentMask, Write};
+use gcloud_sdk::google::firestore::v1::{
+    document_transform, precondition, write, DocumentMask, Precondition, Write,
+};
 use gcloud_sdk::google::rpc::Status;
 
 pub(super) const BATCH_LIMIT: usize = 500;
@@ -76,6 +78,25 @@ pub(super) fn build_update_parts(
         update_mask_fields,
         fields,
         transforms,
+    })
+}
+
+/// Requires the document to still exist so a document deleted between the
+/// match query and the write fails with NOT_FOUND instead of being recreated
+/// with only the SET fields.
+fn update_write(doc_path: &str, parts: &UpdateParts) -> Result<Write> {
+    Ok(Write {
+        update_mask: Some(DocumentMask {
+            field_paths: parts.update_mask_fields.clone(),
+        }),
+        update_transforms: parts.transforms.clone(),
+        current_document: Some(Precondition {
+            condition_type: Some(precondition::ConditionType::Exists(true)),
+        }),
+        operation: Some(write::Operation::Update(firestore_document_from_map(
+            doc_path,
+            parts.fields.clone(),
+        )?)),
     })
 }
 
@@ -177,16 +198,7 @@ pub(super) async fn execute_batch_write(
                 match &op {
                     BatchOp::Update(update_parts) => {
                         let doc_path = format!("{parent}/{}/{}", parts.collection, parts.id);
-                        let update_doc =
-                            firestore_document_from_map(&doc_path, update_parts.fields.clone())?;
-                        batch.add(FireqlWrite(Write {
-                            update_mask: Some(DocumentMask {
-                                field_paths: update_parts.update_mask_fields.clone(),
-                            }),
-                            update_transforms: update_parts.transforms.clone(),
-                            current_document: None,
-                            operation: Some(write::Operation::Update(update_doc)),
-                        }))?;
+                        batch.add(FireqlWrite(update_write(&doc_path, update_parts)?))?;
                     }
                     BatchOp::Delete => {
                         batch.delete_by_id_at(parent, &parts.collection, &parts.id, None)?;
@@ -259,6 +271,46 @@ mod tests {
                 ServerValue::RequestTime as i32
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn update_write_fails_for_missing_document_instead_of_creating_it() {
+        if std::env::var("FIRESTORE_EMULATOR_HOST").is_err() {
+            eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+            return;
+        }
+        let project_id =
+            std::env::var("FIRESTORE_PROJECT_ID").unwrap_or_else(|_| "fireql-emulator".into());
+        let db = FirestoreDb::new(project_id).await.expect("db");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let collection = format!("fireql_update_missing_{nanos}");
+        let doc_path = format!("{}/{collection}/ghost", db.get_documents_path());
+        let assignments = vec![(
+            "status".to_string(),
+            SqlValue::Literal(JsonValue::String("active".to_string())),
+        )];
+        let parts = build_update_parts(&assignments, None).expect("parts");
+
+        let writer = db.create_simple_batch_writer().await.expect("writer");
+        let mut batch = writer.new_batch();
+        batch
+            .add(FireqlWrite(update_write(&doc_path, &parts).expect("write")))
+            .expect("add");
+        let response = batch.write().await.expect("batch write");
+
+        const NOT_FOUND: i32 = 5;
+        assert_eq!(response.statuses[0].code, NOT_FOUND);
+        let doc = db
+            .fluent()
+            .select()
+            .by_id_in(&collection)
+            .one("ghost")
+            .await
+            .expect("get");
+        assert!(doc.is_none(), "missing document must not be created");
     }
 
     fn status(code: i32, message: &str) -> Status {
