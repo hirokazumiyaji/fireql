@@ -1,12 +1,12 @@
-use super::batch::{count_batch_outcome, drain_batch_results, FireqlWrite, BATCH_LIMIT};
+use super::batch::{drain_batch_results, write_batch, BATCH_LIMIT};
 use super::doc_name::parse_doc_name;
 use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
 use crate::output::FireqlOutput;
 use crate::planner::plan_select;
-use crate::sql::{CollectionSpec, InsertSelectStatement, Projection, SelectProjection};
+use crate::sql::{CollectionSpec, InsertSelectStatement, SelectProjection};
 use firestore::{firestore_document_from_map, FirestoreDb};
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::stream::{StreamExt, TryStreamExt};
 use gcloud_sdk::google::firestore::v1::{precondition, write, Document, Precondition, Write};
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::Value as JsonValue;
@@ -16,18 +16,13 @@ pub(super) async fn execute_insert_select(
     stmt: InsertSelectStatement,
     batch_parallelism: usize,
 ) -> Result<FireqlOutput> {
-    let SelectProjection::Fields(projection) = &stmt.source.projection else {
-        return Err(FireqlError::Unsupported(
-            "Aggregation is not supported in INSERT SELECT".to_string(),
-        ));
-    };
-    let query_projection = insert_select_query_projection(projection);
+    let return_only_fields = insert_select_return_only_fields(&stmt.source.projection);
     let planned = plan_select(
         &stmt.source.collection,
         stmt.source.filter.as_ref(),
         &stmt.source.order_by,
         stmt.source.limit,
-        query_projection.as_ref(),
+        return_only_fields.as_deref(),
         Some(db.get_documents_path().as_str()),
     )?;
 
@@ -44,69 +39,51 @@ pub(super) async fn execute_insert_select(
             let db = db.clone();
             let collection = stmt.collection.clone();
             let columns = stmt.columns.clone();
-            let projection = projection.clone();
+            let projection = stmt.source.projection.clone();
             async move {
                 let chunk = chunk_result?;
-                let chunk_len = chunk.len();
                 let parent = insert_parent_path(&db, &collection);
-                let writer = db.create_simple_batch_writer().await?;
-                let mut batch = writer.new_batch();
+                let mut writes = Vec::with_capacity(chunk.len());
 
                 for doc in chunk {
                     let parts = build_insert_select_parts(doc, columns.as_deref(), &projection)?;
                     let id = parts.id.unwrap_or_else(generate_document_id);
                     let doc_path = format!("{parent}/{}/{}", collection.collection_id, id);
                     let insert_doc = firestore_document_from_map(&doc_path, parts.fields)?;
-                    batch.add(FireqlWrite(Write {
+                    writes.push(Write {
                         update_mask: None,
                         update_transforms: vec![],
                         current_document: Some(Precondition {
                             condition_type: Some(precondition::ConditionType::Exists(false)),
                         }),
                         operation: Some(write::Operation::Update(insert_doc)),
-                    }))?;
+                    });
                 }
 
-                let response = batch.write().await?;
-                Ok::<(usize, Option<String>), FireqlError>(count_batch_outcome(
-                    &response.statuses,
-                    chunk_len,
-                ))
+                write_batch(&db, writes).await
             }
         })
         .buffer_unordered(batch_parallelism);
 
-    // Collect into a Vec stream so drain_batch_results can poll it; an empty
-    // source yields no chunks and reports affected = 0.
-    let results: Vec<_> = chunk_stream.collect().await;
-    if results.is_empty() {
-        return Ok(FireqlOutput::Affected { affected: 0 });
-    }
-    drain_batch_results(stream::iter(results)).await
+    drain_batch_results(chunk_stream).await
 }
 
-fn insert_select_query_projection(projection: &Projection) -> Option<Projection> {
-    match projection {
-        Projection::All => Some(Projection::All),
-        Projection::Fields(fields) => {
-            let fields = fields
-                .iter()
-                .filter(|field| field.as_str() != "__name__")
-                .cloned()
-                .collect::<Vec<_>>();
-            if fields.is_empty() {
-                None
-            } else {
-                Some(Projection::Fields(fields))
-            }
-        }
-    }
+fn insert_select_return_only_fields(projection: &SelectProjection) -> Option<Vec<String>> {
+    let SelectProjection::Fields(fields) = projection else {
+        return None;
+    };
+    let fields = fields
+        .iter()
+        .filter(|field| field.as_str() != "__name__")
+        .cloned()
+        .collect::<Vec<_>>();
+    (!fields.is_empty()).then_some(fields)
 }
 
 fn insert_parent_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
     match &collection.parent_path {
         Some(parent) => format!("{}/{parent}", db.get_documents_path()),
-        None => db.get_documents_path().to_string(),
+        None => db.get_documents_path().clone(),
     }
 }
 
@@ -118,10 +95,10 @@ struct InsertSelectParts {
 fn build_insert_select_parts(
     doc: Document,
     columns: Option<&[String]>,
-    projection: &Projection,
+    projection: &SelectProjection,
 ) -> Result<InsertSelectParts> {
     match (columns, projection) {
-        (None, Projection::All) => Ok(InsertSelectParts {
+        (None, SelectProjection::All) => Ok(InsertSelectParts {
             id: None,
             fields: doc
                 .fields
@@ -129,19 +106,13 @@ fn build_insert_select_parts(
                 .map(|(field, value)| (field, firestore::FirestoreValue::from(value)))
                 .collect(),
         }),
-        (Some(columns), Projection::Fields(source_fields)) => {
+        (Some(columns), SelectProjection::Fields(source_fields)) => {
             let doc_id = parse_doc_name(&doc.name)?.id;
             let mut id = None;
             let mut fields = Vec::new();
 
             for (target, source) in columns.iter().zip(source_fields) {
                 if target == "__name__" {
-                    if source != "__name__" {
-                        return Err(FireqlError::InvalidQuery(
-                            "__name__ destination column requires __name__ source field"
-                                .to_string(),
-                        ));
-                    }
                     id = Some(doc_id.clone());
                     continue;
                 }
@@ -210,7 +181,7 @@ mod tests {
             ],
         );
 
-        let parts = build_insert_select_parts(doc, None, &Projection::All).expect("parts");
+        let parts = build_insert_select_parts(doc, None, &SelectProjection::All).expect("parts");
 
         assert!(parts.id.is_none());
         assert_eq!(parts.fields.len(), 2);
@@ -232,9 +203,12 @@ mod tests {
         let columns = vec!["__name__".to_string(), "name".to_string()];
         let source_fields = vec!["__name__".to_string(), "name".to_string()];
 
-        let parts =
-            build_insert_select_parts(doc, Some(&columns), &Projection::Fields(source_fields))
-                .expect("parts");
+        let parts = build_insert_select_parts(
+            doc,
+            Some(&columns),
+            &SelectProjection::Fields(source_fields),
+        )
+        .expect("parts");
 
         assert_eq!(parts.id.as_deref(), Some("u1"));
         assert_eq!(parts.fields.len(), 1);
@@ -254,9 +228,12 @@ mod tests {
         let columns = vec!["archived_name".to_string()];
         let source_fields = vec!["name".to_string()];
 
-        let parts =
-            build_insert_select_parts(doc, Some(&columns), &Projection::Fields(source_fields))
-                .expect("parts");
+        let parts = build_insert_select_parts(
+            doc,
+            Some(&columns),
+            &SelectProjection::Fields(source_fields),
+        )
+        .expect("parts");
 
         assert!(parts.id.is_none());
         assert_eq!(parts.fields.len(), 1);

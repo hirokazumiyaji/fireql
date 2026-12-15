@@ -30,16 +30,27 @@ cat query.sql | ./target/release/fireql --project-id my-project
 |---|---|
 | `--project-id` | GCP project ID (required; can also use env vars `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`) |
 | `--database-id` | Firestore database ID (defaults to `(default)`) |
-| `--credentials` | Path to a service account JSON key file |
-| `--sql` | SQL query string (reads from stdin if omitted) |
+| `--credentials` | Path to a credentials JSON file |
+| `--sql` | SQL query string (reads from stdin if omitted; an error when stdin is a terminal) |
 | `--pretty` | Pretty-print JSON output |
 | `--format` | Output format (`json` (default) / `csv` / `table`) |
-| `--batch-parallelism` | Parallelism for UPDATE/DELETE batch writes (default 1) |
+| `--batch-parallelism` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1; must be at least 1) |
+
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (also when the output reader closes early, e.g. `fireql ... \| head`) |
+| `1` | Any other error |
+| `2` | Invalid command-line arguments |
+| `3` | Partial failure: a batch write failed after some writes were already committed |
 
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)
-- Service account JSON (`--credentials /path/to/key.json`)
+- Credentials JSON file (`--credentials /path/to/credentials.json`): `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`
+
+When an emulator is targeted (`FIRESTORE_EMULATOR_HOST` or `FireqlConfig::with_emulator_host`), configured credentials (`--credentials`, `with_credentials_*`, `with_authorized_user`, `with_access_token`) are ignored and a stub token is sent instead, so real credentials never go over the emulator's plain HTTP connection.
 
 ## 2. Library
 
@@ -60,6 +71,43 @@ let output = fireql.execute("SELECT * FROM users LIMIT 5").await?;
 
 // JSON output
 println!("{}", serde_json::to_string_pretty(&output)?);
+```
+
+### Configuration
+
+`FireqlConfig::new(project_id)` returns a builder. Each credential method replaces any credential set earlier; without one, ADC is used.
+
+| Method | Description |
+|---|---|
+| `with_database_id(id)` | Firestore database ID (defaults to `(default)`) |
+| `with_credentials_path(path)` | Path to a service account JSON key file |
+| `with_credentials_json(json)` | Credentials JSON string (`service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`; a missing `type` is treated as `service_account`) |
+| `with_authorized_user(client_id, client_secret, refresh_token)` | OAuth user credentials (refreshed automatically) |
+| `with_access_token(token)` | Pre-issued OAuth access token sent as the Bearer credential. Refresh and expiry are the caller's responsibility |
+| `with_emulator_host(host)` | Connect to a Firestore emulator (`host:port` or a full URL) without setting `FIRESTORE_EMULATOR_HOST`. Without explicit credentials, a stub token is sent because the emulator does not authenticate requests |
+| `with_batch_parallelism(n)` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1, minimum 1) |
+
+### Streaming
+
+`Fireql::execute_stream(&self, sql: &str) -> Result<FireqlStream<'_>>` streams plain SELECT rows as documents arrive, so memory use stays constant regardless of result size.
+
+- `FireqlStream::Rows(stream)`: a `Stream<Item = Result<DocOutput>>` for SELECT statements without JOIN or aggregation
+- `FireqlStream::Completed(output)`: the same `FireqlOutput` that `execute` returns, for every other statement
+
+Write streamed rows with these helpers, which flush after each row:
+
+- `write_csv_rows_stream(rows, out).await` — CSV, header from the first row's fields
+- `write_json_rows_stream(rows, out, pretty).await` — the same JSON array that `execute` would serialize to
+
+`rows` is any `Stream<Item = Result<DocOutput>> + Unpin` and `out` is any `std::io::Write`. `write_csv_rows(rows, out)` is the synchronous counterpart for rows that are already in memory (`IntoIterator<Item = DocOutput>`).
+
+```rust
+use fireql::{write_csv_rows_stream, FireqlStream};
+
+match fireql.execute_stream("SELECT * FROM users").await? {
+    FireqlStream::Rows(rows) => write_csv_rows_stream(rows, std::io::stdout().lock()).await?,
+    FireqlStream::Completed(output) => println!("{}", serde_json::to_string(&output)?),
+}
 ```
 
 ### Typed Access with FireqlValue
@@ -138,6 +186,8 @@ match output {
 
 `WHERE` is required.
 
+`UPDATE` writes only to documents that still exist. A matched document deleted before its write fails with `NOT_FOUND` instead of being recreated, is not counted in `affected`, and makes the statement report a partial failure.
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`
@@ -213,7 +263,7 @@ SELECT AVG(score) FROM users WHERE active = true;
       },
       "profile_ref": {
         "_firestore_type": "reference",
-        "value": "projects/my-project/databases/(default)/documents/profiles/user1"
+        "value": "profiles/user1"
       },
       "location": {
         "_firestore_type": "geopoint",
@@ -245,7 +295,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 - `--format csv`: header columns come from the **first row's fields** only (row-streaming friendly). Fields that appear only on later rows are omitted from the header
 - `--format table`: buffers a union of all fields (display-oriented)
-- Library callers can stream CSV with `write_csv_rows`
+- Library callers can stream rows with `execute_stream` and `write_csv_rows_stream` / `write_json_rows_stream` (see [Streaming](#streaming))
 
 ## 7. Firestore Constraints (Validated at Query Time)
 
@@ -275,7 +325,7 @@ CI (`.github/workflows/ci.yml`) starts the emulator and runs `cargo test --all`.
 1. Install the toolchain (optional but recommended):
 
 ```bash
-mise install   # Rust + Java (Temurin 21). The emulator needs a JVM.
+mise install   # Rust + Java (Temurin 25). The emulator needs a JVM.
 ```
 
 2. Start the Firestore emulator:
@@ -291,7 +341,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-seed`.
@@ -299,7 +349,7 @@ To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 Queries available immediately after seeding:

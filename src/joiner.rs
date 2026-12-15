@@ -4,18 +4,18 @@ use crate::sql::JoinType;
 use crate::value::FireqlValue;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum JoinKey {
-    String(String),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JoinKey<'a> {
+    String(&'a str),
     Integer(i64),
     Boolean(bool),
     Null,
 }
 
-impl JoinKey {
-    pub fn from_fireql_value(value: &FireqlValue) -> std::result::Result<Self, String> {
+impl<'a> JoinKey<'a> {
+    pub fn from_fireql_value(value: &'a FireqlValue) -> std::result::Result<Self, String> {
         match value {
-            FireqlValue::String(s) => Ok(JoinKey::String(s.clone())),
+            FireqlValue::String(s) => Ok(JoinKey::String(s)),
             FireqlValue::Integer(i) => Ok(JoinKey::Integer(*i)),
             FireqlValue::Boolean(b) => Ok(JoinKey::Boolean(*b)),
             FireqlValue::Null => Ok(JoinKey::Null),
@@ -25,19 +25,19 @@ impl JoinKey {
         }
     }
 
-    pub fn to_json_value(&self) -> serde_json::Value {
+    pub fn to_json_value(self) -> serde_json::Value {
         match self {
-            JoinKey::String(s) => serde_json::Value::String(s.clone()),
-            JoinKey::Integer(i) => serde_json::Value::Number((*i).into()),
-            JoinKey::Boolean(b) => serde_json::Value::Bool(*b),
+            JoinKey::String(s) => serde_json::Value::String(s.to_string()),
+            JoinKey::Integer(i) => serde_json::Value::Number(i.into()),
+            JoinKey::Boolean(b) => serde_json::Value::Bool(b),
             JoinKey::Null => serde_json::Value::Null,
         }
     }
 }
 
-fn doc_key(doc: &DocOutput, field: &str) -> Result<JoinKey> {
+fn doc_key<'a>(doc: &'a DocOutput, field: &str) -> Result<JoinKey<'a>> {
     if field == "__name__" {
-        Ok(JoinKey::String(doc.id.clone()))
+        Ok(JoinKey::String(&doc.id))
     } else {
         match doc.data.get(field) {
             Some(v) => {
@@ -51,7 +51,7 @@ fn doc_key(doc: &DocOutput, field: &str) -> Result<JoinKey> {
     }
 }
 
-pub fn extract_join_keys(docs: &[DocOutput], field: &str) -> Result<Vec<JoinKey>> {
+pub fn extract_join_keys<'a>(docs: &'a [DocOutput], field: &str) -> Result<Vec<JoinKey<'a>>> {
     let mut seen = HashSet::new();
     let mut keys = Vec::new();
     for doc in docs {
@@ -59,24 +59,40 @@ pub fn extract_join_keys(docs: &[DocOutput], field: &str) -> Result<Vec<JoinKey>
         if key == JoinKey::Null {
             continue;
         }
-        if seen.insert(key.clone()) {
+        if seen.insert(key) {
             keys.push(key);
         }
     }
     Ok(keys)
 }
 
-pub fn chunk_keys(keys: &[JoinKey], chunk_size: usize) -> Vec<&[JoinKey]> {
-    keys.chunks(chunk_size).collect()
+fn prefix_fields(data: HashMap<String, FireqlValue>, prefix: &str) -> HashMap<String, FireqlValue> {
+    data.into_iter()
+        .map(|(k, v)| (format!("{prefix}.{k}"), v))
+        .collect()
 }
 
-fn prefix_fields(
-    data: &HashMap<String, FireqlValue>,
-    prefix: &str,
+fn merge_right(
+    mut data: HashMap<String, FireqlValue>,
+    right_doc: &DocOutput,
+    right_prefix: &str,
 ) -> HashMap<String, FireqlValue> {
-    data.iter()
-        .map(|(k, v)| (format!("{prefix}.{k}"), v.clone()))
-        .collect()
+    data.extend(
+        right_doc
+            .data
+            .iter()
+            .map(|(k, v)| (format!("{right_prefix}.{k}"), v.clone())),
+    );
+    // 結合した右側ドキュメントの ID を `{right_prefix}.__name__`
+    // として保持する。先行する右側テーブルの `__name__` を
+    // 後続の JOIN の結合キー (`o.__name__` など) や SELECT の
+    // 射影に使えるようにするため。ドキュメント自身のフィールド
+    // より優先される (Firestore の `__name__` はドキュメント名)。
+    data.insert(
+        format!("{right_prefix}.__name__"),
+        FireqlValue::String(right_doc.id.clone()),
+    );
+    data
 }
 
 pub struct JoinParams<'a> {
@@ -89,7 +105,7 @@ pub struct JoinParams<'a> {
 }
 
 pub fn hash_join(
-    left_docs: &[DocOutput],
+    left_docs: Vec<DocOutput>,
     right_docs: &[DocOutput],
     params: &JoinParams<'_>,
 ) -> Result<Vec<DocOutput>> {
@@ -101,65 +117,60 @@ pub fn hash_join(
         right_prefix,
         prefix_left,
     } = params;
-    let mut right_map: HashMap<JoinKey, Vec<&DocOutput>> = HashMap::new();
+    // Lookups yield a group index rather than a reference into the map so the
+    // borrowed left key does not outlive the move of `left_doc`.
+    let mut group_of: HashMap<JoinKey<'_>, usize> = HashMap::new();
+    let mut groups: Vec<Vec<&DocOutput>> = Vec::new();
     for doc in right_docs {
         let key = doc_key(doc, right_field)?;
         if key == JoinKey::Null {
             continue;
         }
-        right_map.entry(key).or_default().push(doc);
+        let next = groups.len();
+        let i = *group_of.entry(key).or_insert(next);
+        if i == next {
+            groups.push(Vec::new());
+        }
+        groups[i].push(doc);
     }
 
-    let left_data = |doc: &DocOutput| -> HashMap<String, FireqlValue> {
+    let left_data = |data: HashMap<String, FireqlValue>| -> HashMap<String, FireqlValue> {
         if *prefix_left {
-            prefix_fields(&doc.data, left_prefix)
+            prefix_fields(data, left_prefix)
         } else {
-            doc.data.clone()
+            data
         }
-    };
-
-    let emit_left = |doc: &DocOutput, data: HashMap<String, FireqlValue>| DocOutput {
-        id: doc.id.clone(),
-        path: doc.path.clone(),
-        data,
     };
 
     let mut result = Vec::new();
     for left_doc in left_docs {
-        let left_key = doc_key(left_doc, left_field)?;
-
-        if left_key == JoinKey::Null {
-            if *join_type == JoinType::Left {
-                result.push(emit_left(left_doc, left_data(left_doc)));
-            }
-            continue;
-        }
-
-        match right_map.get(&left_key) {
-            Some(matches) => {
-                let left_prefixed = left_data(left_doc);
-                for right_doc in matches {
-                    let mut merged = left_prefixed.clone();
-                    merged.extend(
-                        right_doc
-                            .data
-                            .iter()
-                            .map(|(k, v)| (format!("{right_prefix}.{k}"), v.clone())),
-                    );
-                    // 結合した右側ドキュメントの ID を `{right_prefix}.__name__`
-                    // として保持する。先行する右側テーブルの `__name__` を
-                    // 後続の JOIN の結合キー (`o.__name__` など) や SELECT の
-                    // 射影に使えるようにするため。ドキュメント自身のフィールド
-                    // より優先される (Firestore の `__name__` はドキュメント名)。
-                    merged.insert(
-                        format!("{right_prefix}.__name__"),
-                        FireqlValue::String(right_doc.id.clone()),
-                    );
-                    result.push(emit_left(left_doc, merged));
+        let matches = match doc_key(&left_doc, left_field)? {
+            JoinKey::Null => None,
+            key => group_of.get(&key).map(|&i| groups[i].as_slice()),
+        };
+        let DocOutput { id, path, data } = left_doc;
+        match matches.and_then(<[_]>::split_last) {
+            Some((last, rest)) => {
+                let left_prefixed = left_data(data);
+                for right_doc in rest {
+                    result.push(DocOutput {
+                        id: id.clone(),
+                        path: path.clone(),
+                        data: merge_right(left_prefixed.clone(), right_doc, right_prefix),
+                    });
                 }
+                result.push(DocOutput {
+                    id,
+                    path,
+                    data: merge_right(left_prefixed, last, right_prefix),
+                });
             }
             None if *join_type == JoinType::Left => {
-                result.push(emit_left(left_doc, left_data(left_doc)));
+                result.push(DocOutput {
+                    id,
+                    path,
+                    data: left_data(data),
+                });
             }
             None => {}
         }
@@ -206,8 +217,8 @@ mod tests {
         ];
         let keys = extract_join_keys(&docs, "__name__").unwrap();
         assert_eq!(keys.len(), 2);
-        assert!(keys.contains(&JoinKey::String("u1".to_string())));
-        assert!(keys.contains(&JoinKey::String("u2".to_string())));
+        assert!(keys.contains(&JoinKey::String("u1")));
+        assert!(keys.contains(&JoinKey::String("u2")));
     }
 
     #[test]
@@ -219,16 +230,6 @@ mod tests {
         ];
         let keys = extract_join_keys(&docs, "dept").unwrap();
         assert_eq!(keys.len(), 2);
-    }
-
-    #[test]
-    fn chunk_keys_splits_by_10() {
-        let keys: Vec<JoinKey> = (0..25).map(|i| JoinKey::String(format!("v{i}"))).collect();
-        let chunks = chunk_keys(&keys, 10);
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].len(), 10);
-        assert_eq!(chunks[1].len(), 10);
-        assert_eq!(chunks[2].len(), 5);
     }
 
     #[test]
@@ -268,7 +269,7 @@ mod tests {
         ];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "dept_id",
@@ -298,7 +299,7 @@ mod tests {
         )];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "dept_id",
@@ -328,7 +329,7 @@ mod tests {
         ];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "order_id",
@@ -362,7 +363,7 @@ mod tests {
         )];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "__name__",
@@ -390,7 +391,7 @@ mod tests {
         let right = vec![make_doc("o1", vec![("amount", FireqlValue::Integer(100))])];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "order_id",
@@ -417,7 +418,7 @@ mod tests {
         ];
         let keys = extract_join_keys(&docs, "dept").unwrap();
         assert_eq!(keys.len(), 1);
-        assert!(keys.contains(&JoinKey::String("eng".to_string())));
+        assert!(keys.contains(&JoinKey::String("eng")));
     }
 
     #[test]
@@ -438,7 +439,7 @@ mod tests {
             vec![("name", FireqlValue::String("Engineering".into()))],
         )];
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp("dept_id", "__name__", JoinType::Inner, "u", "d", true),
         )
@@ -454,7 +455,7 @@ mod tests {
         ];
         let right: Vec<DocOutput> = vec![];
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp("dept_id", "__name__", JoinType::Left, "u", "d", true),
         )
@@ -466,7 +467,7 @@ mod tests {
     #[test]
     fn join_key_to_json_roundtrip() {
         assert_eq!(
-            JoinKey::String("hello".into()).to_json_value(),
+            JoinKey::String("hello").to_json_value(),
             serde_json::Value::String("hello".into())
         );
         assert_eq!(JoinKey::Integer(42).to_json_value(), serde_json::json!(42));
@@ -478,27 +479,11 @@ mod tests {
     }
 
     #[test]
-    fn chunk_keys_empty() {
-        let keys: Vec<JoinKey> = vec![];
-        let chunks = chunk_keys(&keys, 10);
-        assert!(chunks.is_empty());
-    }
-
-    #[test]
-    fn chunk_keys_exact_multiple() {
-        let keys: Vec<JoinKey> = (0..20).map(|i| JoinKey::String(format!("v{i}"))).collect();
-        let chunks = chunk_keys(&keys, 10);
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].len(), 10);
-        assert_eq!(chunks[1].len(), 10);
-    }
-
-    #[test]
     fn hash_join_null_keys_do_not_match() {
         let left = vec![make_doc("u1", vec![]), make_doc("u2", vec![])];
         let right = vec![make_doc("d1", vec![])];
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp("dept_id", "id", JoinType::Inner, "l", "r", true),
         )
@@ -520,7 +505,7 @@ mod tests {
             vec![("name", FireqlValue::String("Eng".into()))],
         )];
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp("dept_id", "__name__", JoinType::Left, "l", "r", true),
         )
@@ -538,7 +523,7 @@ mod tests {
         ];
         let keys = extract_join_keys(&docs, "dept").unwrap();
         assert_eq!(keys.len(), 1);
-        assert_eq!(keys[0], JoinKey::String("eng".to_string()));
+        assert_eq!(keys[0], JoinKey::String("eng"));
     }
 
     #[test]
@@ -546,7 +531,8 @@ mod tests {
         let key = JoinKey::from_fireql_value(&FireqlValue::Double(1.23));
         assert!(key.is_err());
 
-        let key = JoinKey::from_fireql_value(&FireqlValue::Array(vec![]));
+        let array = FireqlValue::Array(vec![]);
+        let key = JoinKey::from_fireql_value(&array);
         assert!(key.is_err());
     }
 
@@ -575,7 +561,7 @@ mod tests {
         )];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "orders.product_id",
@@ -631,7 +617,7 @@ mod tests {
         ];
 
         let result = hash_join(
-            &left,
+            left,
             &right,
             &jp(
                 "__name__",
@@ -644,6 +630,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.len(), 2);
+        for (row, amount, order_id) in [(&result[0], 100, "o1"), (&result[1], 200, "o2")] {
+            assert_eq!(row.id, "u1");
+            assert_eq!(row.path, "collection/u1");
+            assert_eq!(
+                row.data.get("users.name"),
+                Some(&FireqlValue::String("Alice".into()))
+            );
+            assert_eq!(
+                row.data.get("orders.amount"),
+                Some(&FireqlValue::Integer(amount))
+            );
+            assert_eq!(
+                row.data.get("orders.__name__"),
+                Some(&FireqlValue::String(order_id.into()))
+            );
+        }
     }
 
     #[test]
@@ -651,7 +653,7 @@ mod tests {
         let left = vec![make_doc("u1", vec![("score", FireqlValue::Double(1.5))])];
         let right = vec![make_doc("d1", vec![])];
         let err = hash_join(
-            &left,
+            left,
             &right,
             &jp("score", "__name__", JoinType::Inner, "l", "r", true),
         )
