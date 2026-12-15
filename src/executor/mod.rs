@@ -1,5 +1,6 @@
 mod batch;
 mod doc_name;
+mod field_path;
 mod insert_select;
 mod select;
 

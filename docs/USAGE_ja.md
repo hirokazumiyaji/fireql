@@ -136,7 +136,7 @@ match output {
 - `DELETE FROM collection_group('name') WHERE ...`
 - `DELETE FROM collection('...') WHERE ...`
 
-`WHERE` は必須です。
+`WHERE` は必須です。`SET profile.age = 30` のようなドット区切りのフィールドはネストしたマップのフィールドを更新し、同じマップ内の他のフィールドは保持されます。
 
 ### INSERT SELECT
 
@@ -144,7 +144,7 @@ match output {
 - `INSERT INTO collection('...') SELECT * FROM collection('...') WHERE ...`
 - `INSERT INTO <collection> (__name__, field1) SELECT __name__, field1 FROM <collection> WHERE ...`
 
-`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。
+`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。ドット区切りの destination column / source field（例: `(archive.age) SELECT profile.age`）はネストしたマップのフィールドとして読み書きします。
 
 ### JOIN
 

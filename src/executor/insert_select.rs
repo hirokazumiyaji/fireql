@@ -1,15 +1,19 @@
 use super::batch::{count_batch_outcome, drain_batch_results, FireqlWrite, BATCH_LIMIT};
 use super::doc_name::parse_doc_name;
+use super::field_path::{get_field_path, set_field_path};
 use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
 use crate::output::FireqlOutput;
 use crate::planner::plan_select;
 use crate::sql::{CollectionSpec, InsertSelectStatement, Projection, SelectProjection};
-use firestore::{firestore_document_from_map, FirestoreDb};
+use firestore::FirestoreDb;
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gcloud_sdk::google::firestore::v1::{precondition, write, Document, Precondition, Write};
+use gcloud_sdk::google::firestore::v1::{
+    precondition, write, Document, Precondition, Value, Write,
+};
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::Value as JsonValue;
+use std::collections::HashMap;
 
 pub(super) async fn execute_insert_select(
     db: &FirestoreDb,
@@ -55,8 +59,12 @@ pub(super) async fn execute_insert_select(
                 for doc in chunk {
                     let parts = build_insert_select_parts(doc, columns.as_deref(), &projection)?;
                     let id = parts.id.unwrap_or_else(generate_document_id);
-                    let doc_path = format!("{parent}/{}/{}", collection.collection_id, id);
-                    let insert_doc = firestore_document_from_map(&doc_path, parts.fields)?;
+                    let insert_doc = Document {
+                        name: format!("{parent}/{}/{}", collection.collection_id, id),
+                        fields: parts.fields,
+                        create_time: None,
+                        update_time: None,
+                    };
                     batch.add(FireqlWrite(Write {
                         update_mask: None,
                         update_transforms: vec![],
@@ -112,7 +120,7 @@ fn insert_parent_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
 
 struct InsertSelectParts {
     id: Option<String>,
-    fields: Vec<(String, firestore::FirestoreValue)>,
+    fields: HashMap<String, Value>,
 }
 
 fn build_insert_select_parts(
@@ -123,16 +131,12 @@ fn build_insert_select_parts(
     match (columns, projection) {
         (None, Projection::All) => Ok(InsertSelectParts {
             id: None,
-            fields: doc
-                .fields
-                .into_iter()
-                .map(|(field, value)| (field, firestore::FirestoreValue::from(value)))
-                .collect(),
+            fields: doc.fields,
         }),
         (Some(columns), Projection::Fields(source_fields)) => {
             let doc_id = parse_doc_name(&doc.name)?.id;
             let mut id = None;
-            let mut fields = Vec::new();
+            let mut fields = HashMap::new();
 
             for (target, source) in columns.iter().zip(source_fields) {
                 if target == "__name__" {
@@ -148,12 +152,9 @@ fn build_insert_select_parts(
 
                 if source == "__name__" {
                     let value: firestore::FirestoreValue = JsonValue::String(doc_id.clone()).into();
-                    fields.push((target.clone(), value));
-                } else if let Some(value) = doc.fields.get(source) {
-                    fields.push((
-                        target.clone(),
-                        firestore::FirestoreValue::from(value.clone()),
-                    ));
+                    set_field_path(&mut fields, target, value.value);
+                } else if let Some(value) = get_field_path(&doc.fields, source) {
+                    set_field_path(&mut fields, target, value.clone());
                 }
             }
 
@@ -214,13 +215,14 @@ mod tests {
 
         assert!(parts.id.is_none());
         assert_eq!(parts.fields.len(), 2);
-        assert!(parts.fields.iter().any(|(field, value)| {
-            field == "name"
-                && value.value.value_type == Some(ValueType::StringValue("Alice".into()))
-        }));
-        assert!(parts.fields.iter().any(|(field, value)| {
-            field == "score" && value.value.value_type == Some(ValueType::IntegerValue(10))
-        }));
+        assert_eq!(
+            parts.fields["name"].value_type,
+            Some(ValueType::StringValue("Alice".into()))
+        );
+        assert_eq!(
+            parts.fields["score"].value_type,
+            Some(ValueType::IntegerValue(10))
+        );
     }
 
     #[test]
@@ -238,9 +240,8 @@ mod tests {
 
         assert_eq!(parts.id.as_deref(), Some("u1"));
         assert_eq!(parts.fields.len(), 1);
-        assert_eq!(parts.fields[0].0, "name");
         assert_eq!(
-            parts.fields[0].1.value.value_type,
+            parts.fields["name"].value_type,
             Some(ValueType::StringValue("Alice".into()))
         );
     }
@@ -260,10 +261,33 @@ mod tests {
 
         assert!(parts.id.is_none());
         assert_eq!(parts.fields.len(), 1);
-        assert_eq!(parts.fields[0].0, "archived_name");
         assert_eq!(
-            parts.fields[0].1.value.value_type,
+            parts.fields["archived_name"].value_type,
             Some(ValueType::StringValue("Alice".into()))
+        );
+    }
+
+    #[test]
+    fn insert_select_parts_resolve_and_write_dotted_paths_as_nested_maps() {
+        let mut fields = HashMap::new();
+        set_field_path(&mut fields, "profile.age", integer_value(30));
+        let doc = Document {
+            name: "projects/p/databases/(default)/documents/users/u1".to_string(),
+            fields,
+            create_time: None,
+            update_time: None,
+        };
+        let columns = vec!["archive.age".to_string()];
+        let source_fields = vec!["profile.age".to_string()];
+
+        let parts =
+            build_insert_select_parts(doc, Some(&columns), &Projection::Fields(source_fields))
+                .expect("parts");
+
+        assert!(!parts.fields.contains_key("archive.age"));
+        assert_eq!(
+            get_field_path(&parts.fields, "archive.age"),
+            Some(&integer_value(30))
         );
     }
 }

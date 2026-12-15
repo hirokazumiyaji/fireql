@@ -1,14 +1,18 @@
 use super::doc_name::parse_doc_name;
+use super::field_path::set_field_path;
 use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
 use crate::output::FireqlOutput;
 use crate::planner::{plan_select, sql_value_to_firestore};
 use crate::sql::{CollectionSpec, FilterExpr, OrderBy, SqlValue};
 use firestore::errors::FirestoreError;
-use firestore::{firestore_document_from_map, FirestoreDb};
+use firestore::FirestoreDb;
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gcloud_sdk::google::firestore::v1::{document_transform, write, DocumentMask, Write};
+use gcloud_sdk::google::firestore::v1::{
+    document_transform, write, Document, DocumentMask, Value, Write,
+};
 use gcloud_sdk::google::rpc::Status;
+use std::collections::HashMap;
 
 pub(super) const BATCH_LIMIT: usize = 500;
 
@@ -42,7 +46,7 @@ pub(super) enum BatchOp {
 #[derive(Clone)]
 pub(super) struct UpdateParts {
     update_mask_fields: Vec<String>,
-    fields: Vec<(String, firestore::FirestoreValue)>,
+    fields: HashMap<String, Value>,
     transforms: Vec<document_transform::FieldTransform>,
 }
 
@@ -51,7 +55,7 @@ pub(super) fn build_update_parts(
     base_doc_path: Option<&str>,
 ) -> Result<UpdateParts> {
     let mut update_mask_fields = Vec::with_capacity(assignments.len());
-    let mut fields = Vec::with_capacity(assignments.len());
+    let mut fields = HashMap::new();
     let mut transforms = Vec::new();
 
     for (field, value) in assignments {
@@ -68,7 +72,7 @@ pub(super) fn build_update_parts(
         }
 
         let fv = sql_value_to_firestore(value, base_doc_path)?;
-        fields.push((field.clone(), fv));
+        set_field_path(&mut fields, field, fv.value);
         update_mask_fields.push(field.clone());
     }
 
@@ -176,9 +180,12 @@ pub(super) async fn execute_batch_write(
                 let parent = parts.parent_path(db.get_documents_path().as_str());
                 match &op {
                     BatchOp::Update(update_parts) => {
-                        let doc_path = format!("{parent}/{}/{}", parts.collection, parts.id);
-                        let update_doc =
-                            firestore_document_from_map(&doc_path, update_parts.fields.clone())?;
+                        let update_doc = Document {
+                            name: format!("{parent}/{}/{}", parts.collection, parts.id),
+                            fields: update_parts.fields.clone(),
+                            create_time: None,
+                            update_time: None,
+                        };
                         batch.add(FireqlWrite(Write {
                             update_mask: Some(DocumentMask {
                                 field_paths: update_parts.update_mask_fields.clone(),
@@ -246,9 +253,8 @@ mod tests {
 
         assert_eq!(parts.update_mask_fields, vec!["status".to_string()]);
         assert_eq!(parts.fields.len(), 1);
-        assert_eq!(parts.fields[0].0, "status");
         assert_eq!(
-            parts.fields[0].1.value.value_type,
+            parts.fields["status"].value_type,
             Some(ValueType::StringValue("active".to_string()))
         );
         assert_eq!(parts.transforms.len(), 1);
@@ -258,6 +264,25 @@ mod tests {
             Some(TransformType::SetToServerValue(
                 ServerValue::RequestTime as i32
             ))
+        );
+    }
+
+    #[test]
+    fn update_parts_nest_dotted_fields_and_keep_dotted_mask() {
+        let assignments = vec![(
+            "profile.age".to_string(),
+            SqlValue::Literal(JsonValue::from(30)),
+        )];
+
+        let parts = build_update_parts(&assignments, None).expect("parts");
+
+        assert_eq!(parts.update_mask_fields, vec!["profile.age".to_string()]);
+        let Some(ValueType::MapValue(profile)) = &parts.fields["profile"].value_type else {
+            panic!("expected profile map, got {:?}", parts.fields);
+        };
+        assert_eq!(
+            profile.fields["age"].value_type,
+            Some(ValueType::IntegerValue(30))
         );
     }
 

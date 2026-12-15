@@ -375,6 +375,110 @@ async fn emulator_insert_select_preserves_id_when_name_column_is_used(
 }
 
 #[tokio::test]
+async fn emulator_update_writes_dotted_field_as_nested_path(
+) -> Result<(), Box<dyn std::error::Error>> {
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let collection = format!("fireql_update_nested_{}", unique_suffix());
+    create_test_doc(
+        &db,
+        &collection,
+        "u1",
+        &json!({"key": 1, "profile": {"age": 20, "name": "Alice"}}),
+    )
+    .await?;
+
+    let output = fireql
+        .execute(&format!(
+            "UPDATE {collection} SET profile.age = 30 WHERE key = 1"
+        ))
+        .await?;
+    match output {
+        FireqlOutput::Affected { affected } => assert_eq!(affected, 1),
+        other => panic!("expected affected, got {other:?}"),
+    }
+
+    let doc: serde_json::Value = db
+        .fluent()
+        .select()
+        .by_id_in(&collection)
+        .obj()
+        .one("u1")
+        .await?
+        .expect("document exists");
+    assert_eq!(doc["profile"], json!({"age": 30, "name": "Alice"}));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn emulator_insert_select_resolves_and_writes_nested_fields(
+) -> Result<(), Box<dyn std::error::Error>> {
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let suffix = unique_suffix();
+    let source = format!("fireql_insert_nested_source_{suffix}");
+    let dest = format!("fireql_insert_nested_dest_{suffix}");
+
+    create_test_doc(
+        &db,
+        &source,
+        "u1",
+        &json!({"profile": {"age": 30, "name": "Alice"}, "disabled": true}),
+    )
+    .await?;
+
+    let output = fireql
+        .execute(&format!(
+            "INSERT INTO {dest} (__name__, archive.age, archive.name) \
+             SELECT __name__, profile.age, profile.name FROM {source} WHERE disabled = true"
+        ))
+        .await?;
+    match output {
+        FireqlOutput::Affected { affected } => assert_eq!(affected, 1),
+        other => panic!("expected affected, got {other:?}"),
+    }
+
+    let doc: serde_json::Value = db
+        .fluent()
+        .select()
+        .by_id_in(&dest)
+        .obj()
+        .one("u1")
+        .await?
+        .expect("document exists");
+    assert_eq!(doc["archive"], json!({"age": 30, "name": "Alice"}));
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_insert_select_empty_source_reports_zero() -> Result<(), Box<dyn std::error::Error>>
 {
     if should_skip() {
