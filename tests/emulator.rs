@@ -886,6 +886,63 @@ async fn emulator_left_join() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[tokio::test]
+async fn emulator_join_on_document_name_skips_invalid_keys(
+) -> Result<(), Box<dyn std::error::Error>> {
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let suffix = unique_suffix();
+    let users_col = format!("fireql_badkey_users_{suffix}");
+    let depts_col = format!("fireql_badkey_depts_{suffix}");
+
+    create_test_doc(&db, &depts_col, "eng", &json!({"title": "Engineering"})).await?;
+    create_test_doc(&db, &users_col, "u1", &json!({"dept_id": "eng"})).await?;
+    create_test_doc(&db, &users_col, "u2", &json!({"dept_id": ""})).await?;
+    create_test_doc(&db, &users_col, "u3", &json!({"dept_id": "a/b"})).await?;
+    create_test_doc(&db, &users_col, "u4", &json!({"dept_id": 7})).await?;
+    create_test_doc(&db, &users_col, "u5", &json!({"dept_id": true})).await?;
+
+    let inner =
+        format!("SELECT * FROM {users_col} u INNER JOIN {depts_col} d ON u.dept_id = d.__name__");
+    match fireql.execute(&inner).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "u1");
+        }
+        _ => panic!("expected rows"),
+    }
+
+    let left =
+        format!("SELECT * FROM {users_col} u LEFT JOIN {depts_col} d ON u.dept_id = d.__name__");
+    match fireql.execute(&left).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 5);
+            let matched: Vec<_> = rows
+                .iter()
+                .filter(|r| r.data.contains_key("d.title"))
+                .collect();
+            assert_eq!(matched.len(), 1);
+            assert_eq!(matched[0].id, "u1");
+        }
+        _ => panic!("expected rows"),
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_chained_join_on_prior_right_document_name(
 ) -> Result<(), Box<dyn std::error::Error>> {
     if should_skip() {

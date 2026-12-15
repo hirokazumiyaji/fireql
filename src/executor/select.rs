@@ -1,6 +1,6 @@
 use super::doc_name::doc_to_output;
 use crate::error::{FireqlError, Result};
-use crate::joiner::{chunk_keys, extract_join_keys, hash_join, JoinParams};
+use crate::joiner::{chunk_keys, extract_join_keys, hash_join, JoinKey, JoinParams};
 use crate::output::{DocOutput, FireqlOutput};
 use crate::planner::{plan_aggregation, plan_select, PlannedSelect, MAX_IN_VALUES};
 use crate::sql::{FilterExpr, JoinSpec, Projection, SelectProjection, SqlValue};
@@ -254,7 +254,11 @@ async fn execute_join_select(
         let effective_left_field =
             effective_left_join_field(join, is_joined, left_alias, &joined_names)?;
 
-        let keys = extract_join_keys(&current_result, &effective_left_field)?;
+        let mut keys = extract_join_keys(&current_result, &effective_left_field)?;
+        if join.right_field == "__name__" {
+            // Keys that are not valid document ids can never match and Firestore rejects them.
+            keys.retain(is_document_id_key);
+        }
         if keys.is_empty() && join.join_type == crate::sql::JoinType::Inner {
             return Ok(FireqlOutput::Rows(vec![]));
         }
@@ -286,6 +290,10 @@ async fn execute_join_select(
     retain_projected_fields(&mut current_result, &stmt.projection);
 
     Ok(FireqlOutput::Rows(current_result))
+}
+
+fn is_document_id_key(key: &JoinKey) -> bool {
+    matches!(key, JoinKey::String(s) if !s.is_empty() && !s.contains('/'))
 }
 
 /// Fetches the right-side documents matching any of `keys` for one join step,
@@ -398,6 +406,15 @@ fn retain_projected_fields(rows: &mut [DocOutput], projection: &SelectProjection
 mod tests {
     use super::*;
     use crate::sql::CollectionSpec;
+
+    #[test]
+    fn is_document_id_key_accepts_only_plain_non_empty_strings() {
+        assert!(is_document_id_key(&JoinKey::String("u1".to_string())));
+        assert!(!is_document_id_key(&JoinKey::String(String::new())));
+        assert!(!is_document_id_key(&JoinKey::String("a/b".to_string())));
+        assert!(!is_document_id_key(&JoinKey::Integer(1)));
+        assert!(!is_document_id_key(&JoinKey::Boolean(true)));
+    }
 
     fn join_spec(left_field: &str, right_field: &str, left_alias: Option<&str>) -> JoinSpec {
         JoinSpec {

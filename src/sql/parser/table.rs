@@ -40,7 +40,8 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
 
     for join in &table.joins {
         let join_type = match &join.join_operator {
-            sqlparser::ast::JoinOperator::Inner(sqlparser::ast::JoinConstraint::On(on_expr)) => {
+            sqlparser::ast::JoinOperator::Join(sqlparser::ast::JoinConstraint::On(on_expr))
+            | sqlparser::ast::JoinOperator::Inner(sqlparser::ast::JoinConstraint::On(on_expr)) => {
                 (JoinType::Inner, on_expr)
             }
             sqlparser::ast::JoinOperator::LeftOuter(sqlparser::ast::JoinConstraint::On(
@@ -66,6 +67,11 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
             .as_deref()
             .unwrap_or(&right_collection.collection_id)
             .to_string();
+        if preceding_names.contains(&right_name) {
+            return Err(FireqlError::Unsupported(format!(
+                "Duplicate table name or alias in JOIN: {right_name}"
+            )));
+        }
         let is_preceding_name = |name: &str| preceding_names.iter().any(|p| p == name);
 
         let (left_alias_on, left_field, right_alias_on, right_field) =
@@ -83,6 +89,22 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
                 }
                 _ => (first_qualifier, first_field, second_qualifier, second_field),
             };
+        if let Some(q) = left_alias_on.as_deref().filter(|q| !is_preceding_name(q)) {
+            return Err(FireqlError::Unsupported(format!(
+                "JOIN ON clause must reference a preceding table on one side, got: {q}"
+            )));
+        }
+        if let Some(q) = right_alias_on.as_deref().filter(|q| *q != right_name) {
+            return Err(FireqlError::Unsupported(format!(
+                "JOIN ON clause must reference the joined table `{right_name}` on one side, got: {q}"
+            )));
+        }
+        // Document names are built under a single parent path, which a collection group lacks.
+        if right_collection.is_group && right_field == "__name__" {
+            return Err(FireqlError::Unsupported(
+                "JOIN on __name__ of collection_group() is not supported".to_string(),
+            ));
+        }
 
         join_specs.push(JoinSpec {
             join_type: join_type.0,
