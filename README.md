@@ -92,7 +92,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 
 The CLI supports `--format json|csv|table`.
 
-> In CSV output, string cells starting with `=` `+` `-` `@` are prefixed with `'` to prevent formula execution (CSV injection) in spreadsheet apps.
+> In CSV output, string and reference cells starting with `=` `+` `-` `@`, TAB, or CR are prefixed with `'` to prevent formula execution (CSV injection) in spreadsheet apps.
 
 All values are serialized with a `_firestore_type` tag, including primitive types (null, bool, int, double, string).
 
