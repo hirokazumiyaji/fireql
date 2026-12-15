@@ -2,7 +2,7 @@ use crate::error::{FireqlError, Result};
 use crate::output::DocOutput;
 use crate::sql::JoinType;
 use crate::value::FireqlValue;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum JoinKey {
@@ -71,9 +71,9 @@ pub fn chunk_keys(keys: &[JoinKey], chunk_size: usize) -> Vec<&[JoinKey]> {
 }
 
 fn prefix_fields(
-    data: &HashMap<String, FireqlValue>,
+    data: &BTreeMap<String, FireqlValue>,
     prefix: &str,
-) -> HashMap<String, FireqlValue> {
+) -> BTreeMap<String, FireqlValue> {
     data.iter()
         .map(|(k, v)| (format!("{prefix}.{k}"), v.clone()))
         .collect()
@@ -110,7 +110,7 @@ pub fn hash_join(
         right_map.entry(key).or_default().push(doc);
     }
 
-    let left_data = |doc: &DocOutput| -> HashMap<String, FireqlValue> {
+    let left_data = |doc: &DocOutput| -> BTreeMap<String, FireqlValue> {
         if *prefix_left {
             prefix_fields(&doc.data, left_prefix)
         } else {
@@ -118,7 +118,7 @@ pub fn hash_join(
         }
     };
 
-    let emit_left = |doc: &DocOutput, data: HashMap<String, FireqlValue>| DocOutput {
+    let emit_left = |doc: &DocOutput, data: BTreeMap<String, FireqlValue>| DocOutput {
         id: doc.id.clone(),
         path: doc.path.clone(),
         data,

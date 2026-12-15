@@ -142,13 +142,13 @@ mod tests {
     use super::*;
     use clap::Parser;
     use fireql::{FireqlValue, Format};
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     fn doc(id: &str, name: &str) -> DocOutput {
         DocOutput {
             id: id.to_string(),
             path: format!("c/{id}"),
-            data: HashMap::from([("name".to_string(), FireqlValue::String(name.to_string()))]),
+            data: BTreeMap::from([("name".to_string(), FireqlValue::String(name.to_string()))]),
         }
     }
 
@@ -190,7 +190,7 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         write_completed_output(
             Format::Json,
-            FireqlOutput::Aggregation(HashMap::from([(
+            FireqlOutput::Aggregation(BTreeMap::from([(
                 "total".to_string(),
                 FireqlValue::Integer(2),
             )])),

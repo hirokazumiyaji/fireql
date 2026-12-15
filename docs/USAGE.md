@@ -110,14 +110,16 @@ match output {
 | `Null` | Null | `{"_firestore_type": "null"}` |
 | `Boolean(bool)` | Boolean | `{"_firestore_type": "boolean", "value": true}` |
 | `Integer(i64)` | Integer | `{"_firestore_type": "integer", "value": 123}` |
-| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}` |
+| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}` (non-finite values become strings: `"NaN"` / `"Infinity"` / `"-Infinity"`) |
 | `String(String)` | String | `{"_firestore_type": "string", "value": "hello"}` |
 | `Timestamp(DateTime<Utc>)` | Timestamp | `{"_firestore_type": "timestamp", "value": "..."}` |
-| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "..."}` |
+| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "users/u1"}` (relative to `documents`, also inside arrays and maps) |
 | `GeoPoint { latitude, longitude }` | GeoPoint | `{"_firestore_type": "geopoint", "latitude": ..., "longitude": ...}` |
 | `Bytes(Vec<u8>)` | Bytes | `{"_firestore_type": "bytes", "value": [...]}` |
 | `Array(Vec<FireqlValue>)` | Array | `{"_firestore_type": "array", "value": [...]}` |
-| `Map(HashMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+| `Map(BTreeMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+
+Map keys and document fields are serialized in sorted key order, so JSON output is deterministic. A Firestore value of a type fireql does not support (e.g. pipeline-only values) is reported as an `Unsupported` error.
 
 ## 3. SQL Support
 
@@ -213,7 +215,7 @@ SELECT AVG(score) FROM users WHERE active = true;
       },
       "profile_ref": {
         "_firestore_type": "reference",
-        "value": "projects/my-project/databases/(default)/documents/profiles/user1"
+        "value": "profiles/user1"
       },
       "location": {
         "_firestore_type": "geopoint",
@@ -244,7 +246,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ### CSV / Table
 
 - `--format csv`: header columns come from the **first row's fields** only (row-streaming friendly). Fields that appear only on later rows are omitted from the header
-- `--format table`: buffers a union of all fields (display-oriented)
+- `--format table`: buffers a union of all fields (display-oriented). Control characters (except newline and tab) and Unicode format characters such as bidi overrides (U+202E) are stripped from cells
 - Library callers can stream CSV with `write_csv_rows`
 
 ## 7. Firestore Constraints (Validated at Query Time)
