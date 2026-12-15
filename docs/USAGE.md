@@ -99,7 +99,7 @@ Write streamed rows with these helpers, which flush after each row:
 - `write_csv_rows_stream(rows, out).await` — CSV, header from the first row's fields
 - `write_json_rows_stream(rows, out, pretty).await` — the same JSON array that `execute` would serialize to
 
-`rows` is any `Stream<Item = Result<DocOutput>> + Unpin` and `out` is any `std::io::Write`. `write_csv_rows(rows, out)` is the synchronous counterpart for rows that are already in memory (`IntoIterator<Item = DocOutput>`).
+`rows` is any `Stream<Item = Result<DocOutput>> + Unpin` and `out` is any `std::io::Write`. `write_csv_rows(&rows, out)` is the synchronous counterpart for rows that are already in memory (`&[DocOutput]`); since every row is available, its header is the union of all rows' fields.
 
 ```rust
 use fireql::{write_csv_rows_stream, FireqlStream};
@@ -297,9 +297,9 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 ### CSV / Table
 
-- `--format csv`: header columns come from the **first row's fields** only (row-streaming friendly). Fields that appear only on later rows are omitted from the header
+- `--format csv`: streamed SELECTs (single collection, no JOIN) take header columns from the **first row's fields** only (row-streaming friendly); fields that appear only on later rows are omitted. Buffered results such as JOINs use the union of all rows' fields
 - `--format table`: buffers a union of all fields (display-oriented)
-- Library callers can stream rows with `execute_stream` and `write_csv_rows_stream` / `write_json_rows_stream` (see [Streaming](#streaming))
+- Library callers can write buffered rows as CSV with `write_csv_rows` (union header), or stream rows with `execute_stream` and `write_csv_rows_stream` (first-row header) / `write_json_rows_stream` (see [Streaming](#streaming))
 
 ## 7. Firestore Constraints (Validated at Query Time)
 

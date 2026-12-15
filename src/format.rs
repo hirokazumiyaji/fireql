@@ -38,21 +38,6 @@ fn collect_field_names(rows: &[DocOutput]) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// CSV headers use only the first row's fields so rows can be written without
-/// scanning the full result set first (#28). Later rows omit values for fields
-/// that appear only on the first row, and fields unique to later rows are not
-/// emitted as columns. Table output still unions all fields for display.
-fn collect_field_names_first_row(rows: &[DocOutput]) -> Vec<String> {
-    match rows.first() {
-        Some(row) => {
-            let mut names: Vec<String> = row.data.keys().cloned().collect();
-            names.sort();
-            names
-        }
-        None => Vec::new(),
-    }
-}
-
 fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<String>) {
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
@@ -119,7 +104,7 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
             if rows.is_empty() {
                 return Ok(String::new());
             }
-            let field_names = collect_field_names_first_row(rows);
+            let field_names = collect_field_names(rows);
             let (header, data_rows) = build_row_data(rows, field_names, true);
             wtr.write_record(&header)?;
             for record in &data_rows {
@@ -144,33 +129,26 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
     Ok(String::from_utf8(bytes).expect("CSV output is always valid UTF-8"))
 }
 
-/// Writes SELECT rows as CSV using the first row's field set as the header.
-/// Suitable for streaming: once the header is written, each subsequent row is
-/// written and flushed independently without a full-field union scan, so
-/// consumers observe rows as they are handed to the writer (#28, #55).
-pub fn write_csv_rows<W: std::io::Write>(
-    rows: impl IntoIterator<Item = DocOutput>,
-    mut out: W,
-) -> Result<()> {
-    let mut rows = rows.into_iter();
-    let Some(first) = rows.next() else {
+/// Writes already materialized SELECT rows (e.g. JOIN results) as CSV. All
+/// rows are available, so the header is the union of every row's fields and
+/// no column is dropped (#99). Writes nothing for empty rows.
+pub fn write_csv_rows<W: std::io::Write>(rows: &[DocOutput], out: W) -> Result<()> {
+    if rows.is_empty() {
         return Ok(());
-    };
-
-    let field_names = first_row_field_names(&first);
-    let header = csv_header(&field_names);
-
-    let mut wtr = csv::Writer::from_writer(&mut out);
-    wtr.write_record(&header)?;
-    wtr.write_record(row_record(&first, &field_names, true))?;
-    flush_csv(&mut wtr)?;
-    for row in rows {
-        wtr.write_record(row_record(&row, &field_names, true))?;
-        flush_csv(&mut wtr)?;
     }
-    Ok(())
+
+    let field_names = collect_field_names(rows);
+    let mut wtr = csv::Writer::from_writer(out);
+    wtr.write_record(csv_header(&field_names))?;
+    for row in rows {
+        wtr.write_record(row_record(row, &field_names, true))?;
+    }
+    flush_csv(&mut wtr)
 }
 
+/// Streamed CSV headers use only the first row's fields so rows can be written
+/// without scanning the full result set first (#28). Fields unique to later
+/// rows are not emitted as columns.
 fn first_row_field_names(row: &DocOutput) -> Vec<String> {
     let mut names: Vec<String> = row.data.keys().cloned().collect();
     names.sort();
@@ -191,8 +169,9 @@ fn flush_csv<W: std::io::Write>(wtr: &mut csv::Writer<W>) -> Result<()> {
 
 /// Streams SELECT rows as CSV as they arrive, flushing after every row so
 /// downstream consumers observe documents incrementally (#55). Uses the first
-/// row's field set as the header (#28) and produces the same bytes as
-/// [`write_csv_rows`]. Writes nothing for an empty stream.
+/// row's field set as the header (#28), so for rows sharing the same fields it
+/// produces the same bytes as [`write_csv_rows`]. Writes nothing for an empty
+/// stream.
 pub async fn write_csv_rows_stream<S, W>(mut rows: S, out: W) -> Result<()>
 where
     S: futures::Stream<Item = Result<DocOutput>> + Unpin,
@@ -554,24 +533,39 @@ mod tests {
     }
 
     #[test]
-    fn csv_heterogeneous_fields_uses_first_row() {
+    fn csv_heterogeneous_fields_uses_union() {
         let output = multi_rows_heterogeneous();
         let result = Format::Csv.format(&output, false).unwrap();
         let lines: Vec<&str> = result.trim().lines().collect();
         assert_eq!(lines.len(), 3);
-        // First row has age+name; Bob's email is omitted from the header.
-        assert_eq!(lines[0], "id,path,data.age,data.name");
-        assert_eq!(lines[1], "u1,users/u1,30,Alice");
-        assert_eq!(lines[2], "u2,users/u2,,Bob");
+        assert_eq!(lines[0], "id,path,data.age,data.email,data.name");
+        assert_eq!(lines[1], "u1,users/u1,30,,Alice");
+        assert_eq!(lines[2], "u2,users/u2,,bob@example.com,Bob");
     }
 
     #[test]
-    fn write_csv_rows_streams_with_first_row_header() {
+    fn write_csv_rows_uses_union_header() {
         let FireqlOutput::Rows(rows) = multi_rows_heterogeneous() else {
             panic!("expected rows");
         };
         let mut buf = Vec::new();
-        write_csv_rows(rows, &mut buf).unwrap();
+        write_csv_rows(&rows, &mut buf).unwrap();
+        let result = String::from_utf8(buf).unwrap();
+        let lines: Vec<&str> = result.trim().lines().collect();
+        assert_eq!(lines[0], "id,path,data.age,data.email,data.name");
+        assert_eq!(lines[1], "u1,users/u1,30,,Alice");
+        assert_eq!(lines[2], "u2,users/u2,,bob@example.com,Bob");
+    }
+
+    #[tokio::test]
+    async fn write_csv_rows_stream_uses_first_row_header() {
+        let FireqlOutput::Rows(rows) = multi_rows_heterogeneous() else {
+            panic!("expected rows");
+        };
+        let mut buf = Vec::new();
+        write_csv_rows_stream(futures::stream::iter(rows.into_iter().map(Ok)), &mut buf)
+            .await
+            .unwrap();
         let result = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = result.trim().lines().collect();
         assert_eq!(lines[0], "id,path,data.age,data.name");
@@ -775,7 +769,7 @@ mod tests {
             let rows = streaming_rows(count);
 
             let mut expected = Vec::new();
-            write_csv_rows(rows.clone(), &mut expected).unwrap();
+            write_csv_rows(&rows, &mut expected).unwrap();
 
             let mut buf = Vec::new();
             write_csv_rows_stream(futures::stream::iter(rows.into_iter().map(Ok)), &mut buf)
@@ -868,7 +862,7 @@ mod tests {
         let FireqlOutput::Rows(rows) = sample_rows() else {
             unreachable!()
         };
-        let err = write_csv_rows(rows, ClosedPipe).unwrap_err();
+        let err = write_csv_rows(&rows, ClosedPipe).unwrap_err();
         assert!(
             matches!(&err, FireqlError::Io(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
             "{err:?}"
