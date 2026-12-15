@@ -1,11 +1,5 @@
 use clap::Parser;
 use firestore::{FirestoreDb, FirestoreDbOptions};
-use gcloud_sdk::google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag,
-};
-use gcloud_sdk::google_cloud_auth::errors::CredentialsError;
-use http::header::{HeaderValue, AUTHORIZATION};
-use http::{Extensions, HeaderMap};
 use serde::Deserialize;
 use serde_json::Value;
 use std::env;
@@ -47,54 +41,6 @@ struct DocumentSeed {
     data: Value,
 }
 
-struct CollectionTarget {
-    parent: Option<String>,
-    collection_id: String,
-}
-
-struct EmulatorCredentials {
-    authorization: HeaderValue,
-    entity_tag: EntityTag,
-}
-
-impl EmulatorCredentials {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let mut authorization = HeaderValue::from_static("Bearer owner");
-        authorization.set_sensitive(true);
-        Ok(Self {
-            authorization,
-            entity_tag: EntityTag::new(),
-        })
-    }
-}
-
-impl std::fmt::Debug for EmulatorCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("EmulatorCredentials")
-    }
-}
-
-impl CredentialsProvider for EmulatorCredentials {
-    async fn headers(
-        &self,
-        extensions: Extensions,
-    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-        if extensions.get::<EntityTag>() == Some(&self.entity_tag) {
-            return Ok(CacheableResource::NotModified);
-        }
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, self.authorization.clone());
-        Ok(CacheableResource::New {
-            entity_tag: self.entity_tag.clone(),
-            data: headers,
-        })
-    }
-
-    async fn universe_domain(&self) -> Option<String> {
-        None
-    }
-}
-
 #[tokio::main]
 async fn main() {
     if let Err(err) = run().await {
@@ -122,15 +68,27 @@ async fn run() -> Result<(), Box<dyn Error>> {
     if let Some(database_id) = cli.database_id {
         options = options.with_database_id(database_id);
     }
-    let db =
-        FirestoreDb::with_options_auth(options, Credentials::from(EmulatorCredentials::new()?))
-            .await?;
+    let db = FirestoreDb::with_options(options).await?;
 
     let mut total_documents = 0;
     for collection in &fixture.collections {
-        let target = parse_collection_target(&db, &collection.path)?;
+        let (collection_id, parent_path) =
+            fireql::parse_collection_relative_path(&collection.path).map_err(|e| format!("{e}"))?;
+        let parent = match parent_path {
+            Some(pp) => format!("{}/{pp}", db.get_documents_path()),
+            None => db.get_documents_path().clone(),
+        };
         for document in &collection.documents {
-            upsert_document(&db, &target, document).await?;
+            // Without a mask or precondition, update creates the document or replaces it entirely.
+            let _: Value = db
+                .fluent()
+                .update()
+                .in_col(&collection_id)
+                .document_id(&document.id)
+                .parent(&parent)
+                .object(&document.data)
+                .execute()
+                .await?;
         }
         total_documents += collection.documents.len();
         println!(
@@ -157,95 +115,4 @@ fn default_fixture_path() -> PathBuf {
 fn read_fixture(path: &Path) -> Result<Fixture, Box<dyn Error>> {
     let contents = fs::read_to_string(path)?;
     Ok(serde_json::from_str(&contents)?)
-}
-
-fn parse_collection_target(
-    db: &FirestoreDb,
-    path: &str,
-) -> Result<CollectionTarget, Box<dyn Error>> {
-    let (collection_id, parent_path) =
-        fireql::parse_collection_relative_path(path).map_err(|e| format!("{e}"))?;
-    let parent = parent_path.map(|pp| format!("{}/{pp}", db.get_documents_path()));
-    Ok(CollectionTarget {
-        parent,
-        collection_id,
-    })
-}
-
-async fn upsert_document(
-    db: &FirestoreDb,
-    target: &CollectionTarget,
-    document: &DocumentSeed,
-) -> Result<(), Box<dyn Error>> {
-    let exists = match &target.parent {
-        Some(parent) => db
-            .fluent()
-            .select()
-            .by_id_in(&target.collection_id)
-            .parent(parent)
-            .obj::<Value>()
-            .one(&document.id)
-            .await?
-            .is_some(),
-        None => db
-            .fluent()
-            .select()
-            .by_id_in(&target.collection_id)
-            .obj::<Value>()
-            .one(&document.id)
-            .await?
-            .is_some(),
-    };
-
-    if exists {
-        match &target.parent {
-            Some(parent) => {
-                let _: Value = db
-                    .fluent()
-                    .update()
-                    .in_col(&target.collection_id)
-                    .document_id(&document.id)
-                    .parent(parent)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-            None => {
-                let _: Value = db
-                    .fluent()
-                    .update()
-                    .in_col(&target.collection_id)
-                    .document_id(&document.id)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-        }
-    } else {
-        match &target.parent {
-            Some(parent) => {
-                let _: Value = db
-                    .fluent()
-                    .insert()
-                    .into(&target.collection_id)
-                    .document_id(&document.id)
-                    .parent(parent)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-            None => {
-                let _: Value = db
-                    .fluent()
-                    .insert()
-                    .into(&target.collection_id)
-                    .document_id(&document.id)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-        }
-    }
-
-    Ok(())
 }

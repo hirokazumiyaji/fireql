@@ -1,9 +1,10 @@
 mod support;
 
 use serde_json::json;
+use std::error::Error;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
-use support::{open_db, project_id, should_skip, unique_suffix};
+use support::{emulator_project_id, open_db, unique_suffix};
 
 const PROJECT_ENV_VARS: [&str; 3] = [
     "FIRESTORE_PROJECT_ID",
@@ -73,8 +74,8 @@ fn missing_project_id_fails_with_hint() {
     assert!(stderr.contains("GCLOUD_PROJECT"), "{stderr}");
 }
 
-async fn seed_collection(count: usize) -> Option<String> {
-    let db = open_db(&project_id()).await?;
+async fn seed_collection(project_id: &str, count: usize) -> Result<String, Box<dyn Error>> {
+    let db = open_db(project_id).await?;
     let collection = format!("fireql_cli_{}", unique_suffix());
     for i in 0..count {
         let _: serde_json::Value = db
@@ -84,79 +85,74 @@ async fn seed_collection(count: usize) -> Option<String> {
             .document_id(format!("d{i:04}"))
             .object(&json!({ "n": i }))
             .execute()
-            .await
-            .unwrap();
+            .await?;
     }
-    Some(collection)
+    Ok(collection)
 }
 
-fn emulator_fireql() -> Command {
+fn emulator_fireql(project_id: &str) -> Command {
     let mut cmd = fireql();
-    cmd.args(["--project-id", &project_id()]);
+    cmd.args(["--project-id", project_id]);
     cmd
 }
 
 #[tokio::test]
-async fn emulator_reads_sql_from_stdin_in_each_format() {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
-        return;
-    }
-    let Some(collection) = seed_collection(2).await else {
-        return;
+async fn emulator_reads_sql_from_stdin_in_each_format() -> Result<(), Box<dyn Error>> {
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
     };
+    let collection = seed_collection(&project_id, 2).await?;
     let sql = format!("SELECT n FROM {collection} ORDER BY n");
 
-    let output = run_with_stdin(emulator_fireql(), &sql);
+    let output = run_with_stdin(emulator_fireql(&project_id), &sql);
     assert!(output.status.success(), "{}", stderr(&output));
-    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["id"], json!("d0000"));
 
-    let mut cmd = emulator_fireql();
+    let mut cmd = emulator_fireql(&project_id);
     cmd.args(["--format", "csv"]);
     let output = run_with_stdin(cmd, &sql);
     assert!(output.status.success(), "{}", stderr(&output));
-    let csv = String::from_utf8(output.stdout).unwrap();
+    let csv = String::from_utf8(output.stdout)?;
     assert_eq!(csv.lines().next(), Some("id,path,data.n"));
     assert_eq!(csv.lines().count(), 3, "{csv}");
 
-    let mut cmd = emulator_fireql();
+    let mut cmd = emulator_fireql(&project_id);
     cmd.args(["--format", "table"]);
     let output = run_with_stdin(cmd, &sql);
     assert!(output.status.success(), "{}", stderr(&output));
-    let table = String::from_utf8(output.stdout).unwrap();
+    let table = String::from_utf8(output.stdout)?;
     assert!(table.contains("data.n"), "{table}");
     assert!(table.contains("d0001"), "{table}");
+    Ok(())
 }
 
-#[tokio::test]
-async fn emulator_gcloud_project_env_is_honored() {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
-        return;
-    }
+#[test]
+fn emulator_gcloud_project_env_is_honored() -> Result<(), Box<dyn Error>> {
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
+    };
     let mut cmd = fireql();
     for var in PROJECT_ENV_VARS {
         cmd.env_remove(var);
     }
     let output = cmd
-        .env("GCLOUD_PROJECT", project_id())
+        .env("GCLOUD_PROJECT", project_id)
         .arg("--sql")
         .arg(format!("SELECT * FROM fireql_cli_{}", unique_suffix()))
-        .output()
-        .unwrap();
+        .output()?;
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(output.stdout, b"[]\n");
+    Ok(())
 }
 
-#[tokio::test]
-async fn emulator_query_error_exits_with_one() {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+#[test]
+fn emulator_query_error_exits_with_one() {
+    let Some(project_id) = emulator_project_id() else {
         return;
-    }
-    let output = run_with_stdin(emulator_fireql(), "DELETE FROM c");
+    };
+    let output = run_with_stdin(emulator_fireql(&project_id), "DELETE FROM c");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(
@@ -167,27 +163,23 @@ async fn emulator_query_error_exits_with_one() {
 }
 
 #[tokio::test]
-async fn emulator_closed_stdout_is_not_an_error() {
-    if should_skip() {
-        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
-        return;
-    }
-    let Some(collection) = seed_collection(3).await else {
-        return;
+async fn emulator_closed_stdout_is_not_an_error() -> Result<(), Box<dyn Error>> {
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
     };
+    let collection = seed_collection(&project_id, 3).await?;
 
     for format in ["json", "csv", "table"] {
-        let mut child = emulator_fireql()
+        let mut child = emulator_fireql(&project_id)
             .args(["--format", format, "--sql"])
             .arg(format!("SELECT * FROM {collection}"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .spawn()?;
         // Closing the read end before any output is written makes the first
         // write fail with EPIPE, like `fireql ... | head` once head exits.
         drop(child.stdout.take());
-        let output = child.wait_with_output().unwrap();
+        let output = child.wait_with_output()?;
         assert!(
             output.status.success(),
             "{format}: {:?} {}",
@@ -196,4 +188,5 @@ async fn emulator_closed_stdout_is_not_an_error() {
         );
         assert!(stderr(&output).is_empty(), "{format}: {}", stderr(&output));
     }
+    Ok(())
 }
