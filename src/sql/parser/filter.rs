@@ -5,48 +5,33 @@ use super::super::{CompareOp, FilterExpr, SqlValue, UnaryOp};
 use crate::error::{FireqlError, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Value};
+use sqlparser::ast::{
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Value,
+};
 
 pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
     match expr {
         Expr::Function(function) => parse_filter_function(function),
-        Expr::BinaryOp { left, op, right } => {
-            use sqlparser::ast::BinaryOperator;
-            match op {
-                BinaryOperator::And => {
-                    let left = parse_filter_expr(left)?;
-                    let right = parse_filter_expr(right)?;
-                    Ok(merge_filters(FilterExpr::And(vec![left, right])))
-                }
-                BinaryOperator::Or => {
-                    let left = parse_filter_expr(left)?;
-                    let right = parse_filter_expr(right)?;
-                    Ok(merge_filters(FilterExpr::Or(vec![left, right])))
-                }
-                BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq => {
-                    let field = parse_field_expr(left)?;
-                    let value = parse_comparison_value(right)?;
-                    let op = match op {
-                        BinaryOperator::Eq => CompareOp::Eq,
-                        BinaryOperator::NotEq => CompareOp::NotEq,
-                        BinaryOperator::Lt => CompareOp::Lt,
-                        BinaryOperator::LtEq => CompareOp::LtEq,
-                        BinaryOperator::Gt => CompareOp::Gt,
-                        BinaryOperator::GtEq => CompareOp::GtEq,
-                        _ => unreachable!(),
-                    };
-                    Ok(FilterExpr::Compare { field, op, value })
-                }
-                _ => Err(FireqlError::Unsupported(format!(
-                    "Unsupported binary operator: {op}"
-                ))),
+        Expr::BinaryOp { left, op, right } => match op {
+            BinaryOperator::And => {
+                let left = parse_filter_expr(left)?;
+                let right = parse_filter_expr(right)?;
+                Ok(merge_filters(FilterExpr::And(vec![left, right])))
             }
-        }
+            BinaryOperator::Or => {
+                let left = parse_filter_expr(left)?;
+                let right = parse_filter_expr(right)?;
+                Ok(merge_filters(FilterExpr::Or(vec![left, right])))
+            }
+            _ => {
+                let op = compare_op(op).ok_or_else(|| {
+                    FireqlError::Unsupported(format!("Unsupported binary operator: {op}"))
+                })?;
+                let field = parse_field_expr(left)?;
+                let value = parse_comparison_value(right)?;
+                Ok(FilterExpr::Compare { field, op, value })
+            }
+        },
         Expr::In {
             expr,
             target: InTarget::List(list),
@@ -82,6 +67,18 @@ pub(in crate::sql) fn parse_filter_expr(expr: &Expr) -> Result<FilterExpr> {
         other => Err(FireqlError::Unsupported(format!(
             "Unsupported WHERE expression: {other}"
         ))),
+    }
+}
+
+fn compare_op(op: &BinaryOperator) -> Option<CompareOp> {
+    match op {
+        BinaryOperator::Eq => Some(CompareOp::Eq),
+        BinaryOperator::NotEq => Some(CompareOp::NotEq),
+        BinaryOperator::Lt => Some(CompareOp::Lt),
+        BinaryOperator::LtEq => Some(CompareOp::LtEq),
+        BinaryOperator::Gt => Some(CompareOp::Gt),
+        BinaryOperator::GtEq => Some(CompareOp::GtEq),
+        _ => None,
     }
 }
 
@@ -291,9 +288,7 @@ fn parse_value_function(function: &sqlparser::ast::Function) -> Result<SqlValue>
 
 fn parse_value(value: &Value) -> Result<JsonValue> {
     match value {
-        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
-            Ok(JsonValue::String(s.clone()))
-        }
+        Value::SingleQuotedString(s) => Ok(JsonValue::String(s.clone())),
         Value::Number(num, _) => parse_numeric(num),
         Value::Boolean(b) => Ok(JsonValue::Bool(*b)),
         Value::Null => Ok(JsonValue::Null),

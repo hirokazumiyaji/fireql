@@ -21,7 +21,8 @@ use table::object_name_to_string;
 
 pub(super) use filter::{parse_field_expr, parse_value_expr};
 pub(super) use table::{
-    parse_insert_target, parse_table_with_joins, parse_table_with_joins_for_select,
+    parse_collection_args, parse_insert_target, parse_table_with_joins,
+    parse_table_with_joins_for_select,
 };
 
 pub(super) fn reject_function_modifiers(
@@ -55,7 +56,7 @@ fn reject_unsupported_clauses(clauses: &[(bool, &str)]) -> Result<()> {
 pub(super) fn expr_to_string_literal(expr: &Expr, context: &str) -> Result<String> {
     match expr {
         Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(s.clone()),
+            Value::SingleQuotedString(s) => Ok(s.clone()),
             _ => Err(FireqlError::Unsupported(format!(
                 "{context} expects a string literal"
             ))),
@@ -287,7 +288,7 @@ fn validate_insert_select_projection(
     }
 }
 
-pub(super) fn parse_query(query: Query) -> Result<StatementAst> {
+fn parse_query(query: Query) -> Result<StatementAst> {
     reject_unsupported_clauses(&[
         (query.with.is_some(), "WITH (CTE)"),
         (query.fetch.is_some(), "FETCH"),
