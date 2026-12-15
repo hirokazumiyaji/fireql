@@ -30,7 +30,7 @@ cat query.sql | ./target/release/fireql --project-id my-project
 |---|---|
 | `--project-id` | GCP プロジェクト ID（必須。環境変数 `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` でも可） |
 | `--database-id` | Firestore database ID（省略時は `(default)`） |
-| `--credentials` | サービスアカウント JSON のパス |
+| `--credentials` | 認証情報の JSON ファイルのパス |
 | `--sql` | SQL を直接渡す（省略時は stdin から読む） |
 | `--pretty` | JSON を整形出力 |
 | `--format` | 出力フォーマット（`json`（既定）/ `csv` / `table`） |
@@ -39,7 +39,7 @@ cat query.sql | ./target/release/fireql --project-id my-project
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
 
 ## 2. ライブラリ
 
