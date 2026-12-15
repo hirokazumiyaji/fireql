@@ -274,7 +274,7 @@ CI (`.github/workflows/ci.yml`) starts the emulator and runs `cargo test --all`.
 1. Install the toolchain (optional but recommended):
 
 ```bash
-mise install   # Rust + Java (Temurin 21). The emulator needs a JVM.
+mise install   # Rust + Java (Temurin 25). The emulator needs a JVM.
 ```
 
 2. Start the Firestore emulator:
