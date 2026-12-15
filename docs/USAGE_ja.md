@@ -158,14 +158,16 @@ match output {
 | `Null` | Null | `{"_firestore_type": "null"}` |
 | `Boolean(bool)` | Boolean | `{"_firestore_type": "boolean", "value": true}` |
 | `Integer(i64)` | Integer | `{"_firestore_type": "integer", "value": 123}` |
-| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}` |
+| `Double(f64)` | Double | `{"_firestore_type": "double", "value": 1.23}`（非有限値は文字列 `"NaN"` / `"Infinity"` / `"-Infinity"` で出力） |
 | `String(String)` | String | `{"_firestore_type": "string", "value": "hello"}` |
 | `Timestamp(DateTime<Utc>)` | Timestamp | `{"_firestore_type": "timestamp", "value": "..."}` |
-| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "..."}` |
+| `Reference(String)` | Reference | `{"_firestore_type": "reference", "value": "users/u1"}`（`documents` からの相対パス。配列・マップの中も同様） |
 | `GeoPoint { latitude, longitude }` | GeoPoint | `{"_firestore_type": "geopoint", "latitude": ..., "longitude": ...}` |
 | `Bytes(Vec<u8>)` | Bytes | `{"_firestore_type": "bytes", "value": [...]}` |
 | `Array(Vec<FireqlValue>)` | Array | `{"_firestore_type": "array", "value": [...]}` |
-| `Map(HashMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+| `Map(BTreeMap<String, FireqlValue>)` | Map | `{"_firestore_type": "map", "value": {...}}` |
+
+マップのキーとドキュメントのフィールドはキーの昇順で出力されるため、JSON 出力は決定的です。fireql が扱えない型の Firestore 値（パイプライン専用の値など）は `Unsupported` エラーになります。
 
 ## 3. SQL 対応範囲
 
@@ -299,7 +301,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ### CSV / Table
 
 - `--format csv`: ストリーミングされる SELECT（単一コレクション、JOIN なし）では、ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）です。後続行だけが持つフィールドは列に出ません。JOIN などバッファ済みの結果では全行のフィールド union を使います
-- `--format table`: 表示用のため全行のフィールド union をバッファリングします
+- `--format table`: 表示用のため全行のフィールド union をバッファリングします。セルからは制御文字（改行とタブを除く）と、Bidi 制御（U+202E）などの Unicode 書式文字を除去します
 - ライブラリからは、バッファ済みの行を `write_csv_rows`（union ヘッダ）で CSV に書き出せます。行を逐次書き出す場合は `execute_stream` と `write_csv_rows_stream`（先頭行ヘッダ）/ `write_json_rows_stream` を使えます（[ストリーミング](#ストリーミング) を参照）
 
 ## 7. Firestore 制約（実装で検証）
