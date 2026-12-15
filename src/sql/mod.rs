@@ -171,15 +171,13 @@ const COLLECTION_PATH_ERR: &str =
     "collection() expects a relative collection path ending in a collection id";
 
 pub fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<String>)> {
-    let segments: Vec<&str> = raw.split('/').collect();
-    if segments.iter().any(|s| s.is_empty()) || segments.len().is_multiple_of(2) {
+    if raw.split('/').any(str::is_empty) || raw.split('/').count().is_multiple_of(2) {
         return Err(FireqlError::Unsupported(COLLECTION_PATH_ERR.to_string()));
     }
-    let collection_id = segments.last().unwrap().to_string();
-    let parent_path = if segments.len() == 1 {
-        None
-    } else {
-        Some(segments[..segments.len() - 1].join("/"))
-    };
-    Ok((collection_id, parent_path))
+    Ok(match raw.rsplit_once('/') {
+        Some((parent_path, collection_id)) => {
+            (collection_id.to_string(), Some(parent_path.to_string()))
+        }
+        None => (raw.to_string(), None),
+    })
 }

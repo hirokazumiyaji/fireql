@@ -77,7 +77,7 @@ pub(super) async fn execute_select(
         return execute_join_select(db, &stmt, joins).await;
     }
 
-    match &stmt.projection {
+    match stmt.projection {
         SelectProjection::Fields(_) => {
             // Stream document bodies so callers that later write row-by-row
             // (JSON) do not force an intermediate all-at-once Firestore fetch

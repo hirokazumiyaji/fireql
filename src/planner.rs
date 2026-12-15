@@ -65,21 +65,16 @@ pub fn plan_select(
         None
     };
 
-    let order_by = if !order_by.is_empty() {
-        let mut order = Vec::with_capacity(order_by.len());
-        for item in order_by {
-            order.push(FirestoreQueryOrder {
-                field_name: item.field.clone(),
-                direction: match item.direction {
-                    OrderDirection::Asc => FirestoreQueryDirection::Ascending,
-                    OrderDirection::Desc => FirestoreQueryDirection::Descending,
-                },
-            });
-        }
-        order
-    } else {
-        Vec::new()
-    };
+    let order_by = order_by
+        .iter()
+        .map(|item| FirestoreQueryOrder {
+            field_name: item.field.clone(),
+            direction: match item.direction {
+                OrderDirection::Asc => FirestoreQueryDirection::Ascending,
+                OrderDirection::Desc => FirestoreQueryDirection::Descending,
+            },
+        })
+        .collect();
 
     let return_only_fields = match projection {
         Some(Projection::Fields(fields)) => Some(fields.clone()),
@@ -102,7 +97,7 @@ pub fn plan_aggregation(
     filter: Option<&FilterExpr>,
     order_by: &[OrderBy],
     limit: Option<u32>,
-    aggregations: &[AggregationExpr],
+    aggregations: Vec<AggregationExpr>,
     documents_path: Option<&str>,
 ) -> Result<PlannedAggregation> {
     if !order_by.is_empty() {
@@ -115,7 +110,7 @@ pub fn plan_aggregation(
             "LIMIT is not supported in aggregation queries".to_string(),
         ));
     }
-    for agg in aggregations {
+    for agg in &aggregations {
         match agg.func {
             AggregationFunc::Count => {}
             AggregationFunc::Sum => {
@@ -137,7 +132,7 @@ pub fn plan_aggregation(
     let select = plan_select(collection, filter, order_by, limit, None, documents_path)?;
     Ok(PlannedAggregation {
         select,
-        aggregations: aggregations.to_vec(),
+        aggregations,
     })
 }
 
@@ -578,13 +573,13 @@ mod tests {
             Some(&filter),
             &order_by,
             None,
-            std::slice::from_ref(&agg),
+            vec![agg.clone()],
             None,
         )
         .unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
 
-        let err = plan_aggregation(&collection(), Some(&filter), &[], Some(10), &[agg], None)
+        let err = plan_aggregation(&collection(), Some(&filter), &[], Some(10), vec![agg], None)
             .unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
     }
@@ -596,7 +591,8 @@ mod tests {
             field: None,
             alias: "s".to_string(),
         };
-        let err = plan_aggregation(&collection(), None, &[], None, &[sum_agg], None).unwrap_err();
+        let err =
+            plan_aggregation(&collection(), None, &[], None, vec![sum_agg], None).unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
 
         let avg_agg = AggregationExpr {
@@ -604,7 +600,8 @@ mod tests {
             field: None,
             alias: "a".to_string(),
         };
-        let err = plan_aggregation(&collection(), None, &[], None, &[avg_agg], None).unwrap_err();
+        let err =
+            plan_aggregation(&collection(), None, &[], None, vec![avg_agg], None).unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
     }
 
