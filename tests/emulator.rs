@@ -1083,6 +1083,47 @@ async fn emulator_or_in_and_array_contains_any() -> Result<(), Box<dyn std::erro
 }
 
 #[tokio::test]
+async fn emulator_filters_beyond_legacy_limits() -> Result<(), Box<dyn std::error::Error>> {
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let collection = format!("fireql_filter_limits_{}", unique_suffix());
+    for (id, a, b, c) in [("hit", 2, 1, 9), ("low_a", 0, 1, 9), ("miss", 2, 7, 7)] {
+        create_test_doc(&db, &collection, id, &json!({ "a": a, "b": b, "c": c })).await?;
+    }
+
+    for condition in [
+        "a > 1 AND (b IN (1) OR c IN (2))",
+        "a IN (1, 2) AND b IN (1, 3)",
+        "a > 1 AND b < 2",
+        "a > 1 AND b < 2 ORDER BY b",
+    ] {
+        let sql = format!("SELECT * FROM {collection} WHERE {condition}");
+        match fireql.execute(&sql).await? {
+            FireqlOutput::Rows(rows) => {
+                let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+                assert_eq!(ids, vec!["hit"], "{condition}");
+            }
+            _ => panic!("expected rows"),
+        }
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_or_with_not_in_is_rejected_by_firestore() -> Result<(), Box<dyn std::error::Error>>
 {
     if should_skip() {
@@ -1109,8 +1150,8 @@ async fn emulator_or_with_not_in_is_rejected_by_firestore() -> Result<(), Box<dy
     )
     .await?;
 
-    // fireql accepts NOT IN in an OR branch (per-branch validation), but
-    // Firestore rejects NOT_IN combined with OR. Surface that as a Firestore error.
+    // fireql leaves filter limits to Firestore, which rejects NOT_IN combined
+    // with OR. Surface that as a Firestore error.
     let sql =
         format!("SELECT * FROM {collection} WHERE status NOT IN ('gone') OR role IN ('x','y')");
     let err = fireql
@@ -1130,8 +1171,7 @@ async fn emulator_or_with_not_in_is_rejected_by_firestore() -> Result<(), Box<dy
 }
 
 #[tokio::test]
-async fn emulator_rejects_multiple_in_within_same_branch() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn emulator_rejects_too_many_disjunctions() -> Result<(), Box<dyn std::error::Error>> {
     if should_skip() {
         eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
         return Ok(());
@@ -1143,17 +1183,16 @@ async fn emulator_rejects_multiple_in_within_same_branch() -> Result<(), Box<dyn
         None => return Ok(()),
     };
 
-    let collection = format!("fireql_or_reject_{}", unique_suffix());
-    // Two IN filters in one conjunction exceed Firestore's per-branch limit
-    // and must fail in fireql validation before the emulator is contacted.
-    let sql = format!("SELECT * FROM {collection} WHERE status IN ('a','b') AND role IN ('x','y')");
+    let collection = format!("fireql_dnf_reject_{}", unique_suffix());
+    // 6 x 6 = 36 disjunctions in DNF, over Firestore's limit of 30.
+    let sql = format!("SELECT * FROM {collection} WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6)");
     let err = fireql
         .execute(&sql)
         .await
-        .expect_err("multiple IN in one branch must be rejected");
+        .expect_err("more than 30 disjunctions must be rejected by Firestore");
     assert!(
-        matches!(err, FireqlError::InvalidQuery(_)),
-        "expected InvalidQuery, got {err}"
+        matches!(err, FireqlError::Firestore(_)),
+        "expected Firestore error, got {err}"
     );
 
     Ok(())
