@@ -2,30 +2,27 @@
 //! 単純名・サブコレクションパス）と JOIN ON 句を CollectionSpec / JoinSpec へ
 //! 変換する。
 
-use super::super::{split_path, CollectionSpec, JoinSpec, JoinType, PathKind};
+use super::super::{field_path, split_path, CollectionSpec, JoinSpec, JoinType, PathKind};
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
     Expr, FunctionArg, FunctionArgExpr, ObjectName, ObjectNamePart, TableFactor, TableObject,
     TableWithJoins,
 };
 
-pub(in crate::sql) fn parse_table_with_joins(table: &TableWithJoins) -> Result<CollectionSpec> {
+pub(in crate::sql) fn parse_table_with_joins(
+    table: &TableWithJoins,
+) -> Result<(CollectionSpec, Option<String>)> {
     if !table.joins.is_empty() {
         return Err(FireqlError::Unsupported(
             "JOIN is not supported".to_string(),
         ));
     }
-    parse_table_factor(&table.relation)
+    parse_table_factor_with_alias(&table.relation)
 }
 
 pub(in crate::sql) fn parse_table_with_joins_for_select(
     table: &TableWithJoins,
-) -> Result<(CollectionSpec, Option<String>, Option<Vec<JoinSpec>>)> {
-    if table.joins.is_empty() {
-        let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
-        return Ok((collection, alias, None));
-    }
-
+) -> Result<(CollectionSpec, Option<String>, Vec<JoinSpec>)> {
     let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
     let mut join_specs = Vec::with_capacity(table.joins.len());
     // Chained JOIN では 2 つ目以降の JOIN の ON 句が、先頭テーブルだけでなく
@@ -40,7 +37,8 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
 
     for join in &table.joins {
         let join_type = match &join.join_operator {
-            sqlparser::ast::JoinOperator::Inner(sqlparser::ast::JoinConstraint::On(on_expr)) => {
+            sqlparser::ast::JoinOperator::Join(sqlparser::ast::JoinConstraint::On(on_expr))
+            | sqlparser::ast::JoinOperator::Inner(sqlparser::ast::JoinConstraint::On(on_expr)) => {
                 (JoinType::Inner, on_expr)
             }
             sqlparser::ast::JoinOperator::LeftOuter(sqlparser::ast::JoinConstraint::On(
@@ -66,6 +64,11 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
             .as_deref()
             .unwrap_or(&right_collection.collection_id)
             .to_string();
+        if preceding_names.contains(&right_name) {
+            return Err(FireqlError::Unsupported(format!(
+                "Duplicate table name or alias in JOIN: {right_name}"
+            )));
+        }
         let is_preceding_name = |name: &str| preceding_names.iter().any(|p| p == name);
 
         let (left_alias_on, left_field, right_alias_on, right_field) =
@@ -83,6 +86,22 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
                 }
                 _ => (first_qualifier, first_field, second_qualifier, second_field),
             };
+        if let Some(q) = left_alias_on.as_deref().filter(|q| !is_preceding_name(q)) {
+            return Err(FireqlError::Unsupported(format!(
+                "JOIN ON clause must reference a preceding table on one side, got: {q}"
+            )));
+        }
+        if let Some(q) = right_alias_on.as_deref().filter(|q| *q != right_name) {
+            return Err(FireqlError::Unsupported(format!(
+                "JOIN ON clause must reference the joined table `{right_name}` on one side, got: {q}"
+            )));
+        }
+        // Document names are built under a single parent path, which a collection group lacks.
+        if right_collection.is_group && right_field == "__name__" {
+            return Err(FireqlError::Unsupported(
+                "JOIN on __name__ of collection_group() is not supported".to_string(),
+            ));
+        }
 
         join_specs.push(JoinSpec {
             join_type: join_type.0,
@@ -96,7 +115,7 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
         preceding_names.push(right_name);
     }
 
-    Ok((collection, alias, Some(join_specs)))
+    Ok((collection, alias, join_specs))
 }
 
 fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec, Option<String>)> {
@@ -106,13 +125,17 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
             alias,
             args,
             sample,
+            with_hints,
             ..
         } => {
-            if sample.is_some() {
-                return Err(FireqlError::Unsupported(
-                    "TABLESAMPLE is not supported".to_string(),
-                ));
-            }
+            super::reject_unsupported_clauses(&[
+                (sample.is_some(), "TABLESAMPLE"),
+                (!with_hints.is_empty(), "Table hints"),
+                (
+                    alias.as_ref().is_some_and(|a| !a.columns.is_empty()),
+                    "Table alias column list",
+                ),
+            ])?;
             if let Some(tfa) = args {
                 let func_name = object_name_to_string(name);
                 if func_name.eq_ignore_ascii_case("collection_group") {
@@ -168,10 +191,6 @@ fn parse_compound_ident_expr(expr: &Expr) -> Result<(Option<String>, String)> {
             "JOIN ON clause requires field references in the form table.field or field".to_string(),
         )),
     }
-}
-
-fn parse_table_factor(factor: &TableFactor) -> Result<CollectionSpec> {
-    parse_table_factor_with_alias(factor).map(|(spec, _)| spec)
 }
 
 /// Extracts the single string argument of `collection()` / `collection_group()`,
@@ -266,4 +285,11 @@ pub(in crate::sql) fn object_name_to_string(name: &ObjectName) -> String {
         })
         .collect::<Vec<_>>()
         .join(".")
+}
+
+pub(in crate::sql) fn object_name_to_field_path(name: &ObjectName) -> String {
+    field_path(name.0.iter().filter_map(|part| match part {
+        ObjectNamePart::Identifier(ident) => Some(ident.value.as_str()),
+        _ => None,
+    }))
 }

@@ -24,12 +24,6 @@ pub struct CollectionSpec {
     pub is_group: bool,
 }
 
-#[derive(Debug, Clone)]
-pub enum Projection {
-    All,
-    Fields(Vec<String>),
-}
-
 /// SQL 値式の解析結果。Firestore 固有のリテラル(参照・タイムスタンプ)を
 /// JSON センチネルではなく型で表現し、不正状態を表現不能にする。
 #[derive(Debug, Clone, PartialEq)]
@@ -42,22 +36,22 @@ pub enum SqlValue {
 
 #[derive(Debug, Clone)]
 pub enum SelectProjection {
-    Fields(Projection),
+    All,
+    Fields(Vec<String>),
     Aggregations(Vec<AggregationExpr>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AggregationExpr {
-    pub func: AggregationFunc,
-    pub field: Option<String>,
+    pub func: Aggregation,
     pub alias: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AggregationFunc {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aggregation {
     Count,
-    Sum,
-    Avg,
+    Sum(String),
+    Avg(String),
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +62,7 @@ pub struct SelectStatement {
     pub filter: Option<FilterExpr>,
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u32>,
-    pub joins: Option<Vec<JoinSpec>>,
+    pub joins: Vec<JoinSpec>,
 }
 
 #[derive(Debug, Clone)]

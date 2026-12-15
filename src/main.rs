@@ -5,13 +5,19 @@ use fireql::{
 };
 use futures::TryStreamExt;
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+
+/// Lets scripts tell "some writes were committed" apart from a clean failure;
+/// 2 is taken by clap's usage errors.
+const EXIT_PARTIAL_FAILURE: i32 = 3;
 
 #[derive(Debug, Parser)]
 #[command(name = "fireql", version, about = "SQL interface for Firestore")]
 struct Cli {
-    #[arg(long)]
+    /// GCP project ID; falls back to GOOGLE_CLOUD_PROJECT, then GCLOUD_PROJECT
+    #[arg(long, env = "FIRESTORE_PROJECT_ID")]
     project_id: Option<String>,
 
     #[arg(long)]
@@ -29,15 +35,27 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = fireql::Format::Json)]
     format: fireql::Format,
 
-    #[arg(long, default_value_t = 1)]
-    batch_parallelism: usize,
+    #[arg(long, default_value_t = NonZeroUsize::MIN)]
+    batch_parallelism: NonZeroUsize,
 }
 
 #[tokio::main]
 async fn main() {
-    if let Err(err) = run().await {
-        eprintln!("fireql error: {err}");
-        std::process::exit(1);
+    match run().await {
+        Ok(()) => {}
+        // The reader closing early (e.g. `fireql ... | head`) is not a failure.
+        Err(FireqlError::Io(err)) if err.kind() == io::ErrorKind::BrokenPipe => {}
+        Err(err) => {
+            eprintln!("fireql error: {err}");
+            std::process::exit(exit_code(&err));
+        }
+    }
+}
+
+fn exit_code(err: &FireqlError) -> i32 {
+    match err {
+        FireqlError::PartialFailure { .. } => EXIT_PARTIAL_FAILURE,
+        _ => 1,
     }
 }
 
@@ -53,10 +71,15 @@ async fn run() -> Result<(), FireqlError> {
     if let Some(credentials) = cli.credentials {
         config = config.with_credentials_path(credentials);
     }
-    config = config.with_batch_parallelism(cli.batch_parallelism);
+    config = config.with_batch_parallelism(cli.batch_parallelism.get());
 
     let sql = match cli.sql {
         Some(sql) => sql,
+        None if io::stdin().is_terminal() => {
+            return Err(FireqlError::InvalidConfig(
+                "no SQL given: pass --sql or pipe the query via stdin".to_string(),
+            ));
+        }
         None => {
             let mut buffer = String::new();
             io::stdin().read_to_string(&mut buffer)?;
@@ -109,7 +132,7 @@ fn write_completed_output<W: std::io::Write>(
     out: &mut W,
 ) -> Result<(), FireqlError> {
     match output {
-        FireqlOutput::Rows(rows) if format == Format::Csv => write_csv_rows(rows, out),
+        FireqlOutput::Rows(rows) if format == Format::Csv => write_csv_rows(&rows, out),
         output => {
             let formatted = format.format(&output, pretty)?;
             writeln!(out, "{formatted}")?;
@@ -118,20 +141,18 @@ fn write_completed_output<W: std::io::Write>(
     }
 }
 
-/// Resolves the project id from the CLI option and the environment variable
-/// fallback chain (`FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` /
-/// `GCLOUD_PROJECT`).
+/// Resolves the project id from the CLI option (which clap already fills from
+/// `FIRESTORE_PROJECT_ID`) and the remaining environment variable fallbacks.
 fn resolve_project_id(
     cli_project_id: Option<String>,
     mut lookup_env: impl FnMut(&str) -> Option<String>,
 ) -> Result<String, FireqlError> {
     cli_project_id
-        .or_else(|| lookup_env("FIRESTORE_PROJECT_ID"))
         .or_else(|| lookup_env("GOOGLE_CLOUD_PROJECT"))
         .or_else(|| lookup_env("GCLOUD_PROJECT"))
         .ok_or_else(|| {
             FireqlError::InvalidConfig(
-                "project_id is required (use --project-id or set FIRESTORE_PROJECT_ID / GOOGLE_CLOUD_PROJECT)"
+                "project_id is required (use --project-id or set FIRESTORE_PROJECT_ID / GOOGLE_CLOUD_PROJECT / GCLOUD_PROJECT)"
                     .to_string(),
             )
         })
@@ -264,22 +285,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_project_id_falls_back_to_firestore_project_id_first() {
-        let mut keys = Vec::new();
-        let resolved = resolve_project_id(None, |key| {
-            keys.push(key.to_string());
-            if key == "FIRESTORE_PROJECT_ID" {
-                Some("emulator-project".to_string())
-            } else {
-                None
-            }
+    fn resolve_project_id_prefers_google_cloud_project_over_gcloud_project() {
+        let resolved = resolve_project_id(None, |key| match key {
+            "GOOGLE_CLOUD_PROJECT" => Some("gcp-project".to_string()),
+            "GCLOUD_PROJECT" => Some("gcloud-project".to_string()),
+            _ => None,
         })
         .unwrap();
-        assert_eq!(resolved, "emulator-project");
-        assert_eq!(
-            keys.first().map(String::as_str),
-            Some("FIRESTORE_PROJECT_ID")
-        );
+        assert_eq!(resolved, "gcp-project");
+    }
+
+    #[test]
+    fn cli_rejects_zero_batch_parallelism() {
+        let err =
+            Cli::try_parse_from(["fireql", "--batch-parallelism", "0", "--sql", "q"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn partial_failure_has_dedicated_exit_code() {
+        let partial = FireqlError::PartialFailure {
+            affected: 3,
+            failed: 1,
+            first_error: Box::new(FireqlError::MissingWhere),
+        };
+        assert_eq!(exit_code(&partial), EXIT_PARTIAL_FAILURE);
+        assert_eq!(exit_code(&FireqlError::MissingWhere), 1);
     }
 
     #[test]
