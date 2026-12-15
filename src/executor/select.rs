@@ -1,6 +1,6 @@
 use super::doc_name::doc_to_output;
 use crate::error::{FireqlError, Result};
-use crate::joiner::{chunk_keys, extract_join_keys, hash_join, JoinParams};
+use crate::joiner::{extract_join_keys, hash_join, JoinKey, JoinParams};
 use crate::output::{DocOutput, FireqlOutput};
 use crate::planner::{plan_aggregation, plan_select, PlannedSelect, MAX_IN_VALUES};
 use crate::sql::{FilterExpr, JoinSpec, Projection, SelectProjection, SqlValue};
@@ -267,7 +267,7 @@ async fn execute_join_select(
             .unwrap_or(&join.collection.collection_id);
 
         current_result = hash_join(
-            &current_result,
+            current_result,
             &right_docs,
             &JoinParams {
                 left_field: &effective_left_field,
@@ -293,9 +293,8 @@ async fn execute_join_select(
 async fn fetch_right_docs(
     db: &FirestoreDb,
     join: &JoinSpec,
-    keys: &[crate::joiner::JoinKey],
+    keys: &[JoinKey<'_>],
 ) -> Result<Vec<DocOutput>> {
-    let chunks = chunk_keys(keys, MAX_IN_VALUES);
     let mut right_docs = Vec::new();
 
     let doc_path = match &join.collection.parent_path {
@@ -312,7 +311,7 @@ async fn fetch_right_docs(
         ),
     };
 
-    for chunk in chunks {
+    for chunk in keys.chunks(MAX_IN_VALUES) {
         // `__name__` / document-key filters require a ReferenceValue on the
         // wire; a plain string literal is rejected by Firestore as
         // "__key__ filter value must be a Key".
@@ -320,9 +319,7 @@ async fn fetch_right_docs(
             chunk
                 .iter()
                 .map(|k| match k {
-                    crate::joiner::JoinKey::String(s) => {
-                        SqlValue::Reference(format!("{doc_path}/{s}"))
-                    }
+                    JoinKey::String(s) => SqlValue::Reference(format!("{doc_path}/{s}")),
                     _ => SqlValue::Literal(k.to_json_value()),
                 })
                 .collect()
