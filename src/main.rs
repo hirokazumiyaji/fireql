@@ -78,6 +78,7 @@ fn exit_code(err: &FireqlError) -> i32 {
 }
 
 async fn run() -> Result<(), FireqlError> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
 
     let project_id = resolve_project_id(cli.project_id, |key| env::var(key).ok())?;
@@ -131,6 +132,7 @@ async fn run() -> Result<(), FireqlError> {
         FireqlStream::Completed(output) => {
             write_completed_output(cli.format.into(), output, cli.pretty, &mut stdout)?;
         }
+        _ => unreachable!("FireqlStream variant added without updating the CLI"),
     }
     stdout.flush()?;
     Ok(())
