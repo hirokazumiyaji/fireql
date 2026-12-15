@@ -1135,3 +1135,38 @@ async fn emulator_insert_select_spans_multiple_batches_and_reports_structured_pa
 
     Ok(())
 }
+
+#[tokio::test]
+async fn emulator_with_database_id_targets_named_database() -> Result<(), Box<dyn std::error::Error>>
+{
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
+    };
+    let database_id = "fireql-secondary";
+    let secondary_db = firestore::FirestoreDb::with_options(
+        firestore::FirestoreDbOptions::new(project_id.clone()).with_database_id(database_id.into()),
+    )
+    .await?;
+    let secondary =
+        fireql::Fireql::new(fireql::FireqlConfig::new(&project_id).with_database_id(database_id))
+            .await?;
+    let default = open_fireql(&project_id).await?;
+
+    let collection = format!("fireql_database_id_{}", unique_suffix());
+    create_test_doc(&secondary_db, &collection, "d1", &json!({"n": 1})).await?;
+
+    let sql = format!("SELECT * FROM {collection}");
+    match secondary.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "d1");
+        }
+        other => panic!("expected rows, got {other:?}"),
+    }
+    match default.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => assert!(rows.is_empty()),
+        other => panic!("expected rows, got {other:?}"),
+    }
+
+    Ok(())
+}

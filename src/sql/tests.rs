@@ -1074,3 +1074,211 @@ fn comparison_with_null_is_rejected() {
         assert!(err.to_string().contains("IS NULL"), "{sql}: {err}");
     }
 }
+
+#[test]
+fn parse_in_list() {
+    let filter = parse_where("SELECT * FROM users WHERE status IN ('a', 'b')").unwrap();
+    match filter {
+        FilterExpr::InList {
+            field,
+            values,
+            negated,
+        } => {
+            assert_eq!(field, "status");
+            assert_eq!(
+                values,
+                vec![
+                    SqlValue::Literal(serde_json::json!("a")),
+                    SqlValue::Literal(serde_json::json!("b")),
+                ]
+            );
+            assert!(!negated);
+        }
+        other => panic!("expected InList, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_not_in_list() {
+    let filter = parse_where("SELECT * FROM users WHERE age NOT IN (1, 2)").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::InList { ref field, ref values, negated: true }
+            if field == "age" && values.len() == 2
+    ));
+}
+
+fn field_of(filter: &FilterExpr) -> &str {
+    match filter {
+        FilterExpr::Compare { field, .. } => field,
+        other => panic!("expected Compare, got {other:?}"),
+    }
+}
+
+#[test]
+fn chained_and_is_flattened() {
+    let filter = parse_where("SELECT * FROM users WHERE a = 1 AND b = 2 AND c = 3").unwrap();
+    match filter {
+        FilterExpr::And(filters) => {
+            let fields: Vec<_> = filters.iter().map(field_of).collect();
+            assert_eq!(fields, ["a", "b", "c"]);
+        }
+        other => panic!("expected And, got {other:?}"),
+    }
+}
+
+#[test]
+fn mixed_and_or_keeps_precedence_and_flattens_each_level() {
+    let filter =
+        parse_where("SELECT * FROM users WHERE a = 1 OR b = 2 AND c = 3 OR d = 4").unwrap();
+    let FilterExpr::Or(filters) = filter else {
+        panic!("expected Or");
+    };
+    assert_eq!(filters.len(), 3);
+    assert_eq!(field_of(&filters[0]), "a");
+    match &filters[1] {
+        FilterExpr::And(inner) => {
+            let fields: Vec<_> = inner.iter().map(field_of).collect();
+            assert_eq!(fields, ["b", "c"]);
+        }
+        other => panic!("expected And, got {other:?}"),
+    }
+    assert_eq!(field_of(&filters[2]), "d");
+}
+
+#[test]
+fn parenthesized_or_inside_and_is_not_merged() {
+    let filter = parse_where("SELECT * FROM users WHERE (a = 1 OR b = 2) AND c = 3").unwrap();
+    let FilterExpr::And(filters) = filter else {
+        panic!("expected And");
+    };
+    assert_eq!(filters.len(), 2);
+    assert!(matches!(&filters[0], FilterExpr::Or(inner) if inner.len() == 2));
+    assert_eq!(field_of(&filters[1]), "c");
+}
+
+fn compare_value(sql: &str) -> SqlValue {
+    match parse_where(sql).unwrap() {
+        FilterExpr::Compare { value, .. } => value,
+        other => panic!("expected Compare, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_numeric_literals() {
+    let cases = [
+        ("-5", serde_json::json!(-5)),
+        ("1.5", serde_json::json!(1.5)),
+        ("-2.25", serde_json::json!(-2.25)),
+        ("1e3", serde_json::json!(1000.0)),
+        ("9223372036854775807", serde_json::json!(i64::MAX)),
+        ("-9223372036854775808", serde_json::json!(i64::MIN)),
+    ];
+    for (literal, expected) in cases {
+        let sql = format!("SELECT * FROM users WHERE n = {literal}");
+        assert_eq!(
+            compare_value(&sql),
+            SqlValue::Literal(expected),
+            "{literal}"
+        );
+    }
+}
+
+#[test]
+fn unary_minus_requires_numeric_literal() {
+    let err = parse_where("SELECT * FROM users WHERE n = -'a'").unwrap_err();
+    assert!(err.to_string().contains("Unary minus"), "{err}");
+}
+
+#[test]
+fn duplicate_aggregation_alias_is_rejected() {
+    for sql in [
+        "SELECT COUNT(*), COUNT(age) FROM users",
+        "SELECT SUM(a) AS x, AVG(b) AS x FROM users",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(
+            err.to_string().contains("Duplicate aggregation alias"),
+            "{sql}: {err}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_select_field_is_rejected() {
+    let err = parse_sql("SELECT a, a FROM users").unwrap_err();
+    assert!(
+        err.to_string().contains("Duplicate SELECT field: a"),
+        "{err}"
+    );
+}
+
+#[test]
+fn duplicate_set_field_is_rejected() {
+    let err = parse_sql("UPDATE users SET a = 1, a = 2 WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("Duplicate SET field: a"), "{err}");
+}
+
+#[test]
+fn set_name_is_rejected() {
+    let err = parse_sql("UPDATE users SET __name__ = 'x' WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("SET __name__"), "{err}");
+}
+
+#[test]
+fn duplicate_order_by_field_is_rejected() {
+    for sql in [
+        "SELECT * FROM users ORDER BY a, a DESC",
+        "DELETE FROM users WHERE b = 1 ORDER BY a, a",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(
+            err.to_string().contains("Duplicate ORDER BY field: a"),
+            "{sql}: {err}"
+        );
+    }
+}
+
+fn insert_target(sql: &str) -> CollectionSpec {
+    match parse_sql(sql).unwrap() {
+        StatementAst::InsertSelect(insert) => insert.collection,
+        other => panic!("expected insert select, got {other:?}"),
+    }
+}
+
+#[test]
+fn insert_collection_target_allows_parens_inside_quotes() {
+    let target = insert_target("INSERT INTO collection('a(b)/c/d)') SELECT * FROM users");
+    assert_eq!(target.parent_path.as_deref(), Some("a(b)/c"));
+    assert_eq!(target.collection_id, "d)");
+}
+
+#[test]
+fn insert_collection_target_rejects_unclosed_paren() {
+    let err = parse_sql("INSERT INTO collection('a/b/c' SELECT * FROM users").unwrap_err();
+    assert!(
+        err.to_string().contains("Unclosed collection() target"),
+        "{err}"
+    );
+}
+
+#[test]
+fn insert_collection_target_accepts_lowercase_and_extra_whitespace() {
+    let target = insert_target(
+        "  insert\n  into   collection (  'users/u1/posts'  )\n  select * from users",
+    );
+    assert_eq!(target.parent_path.as_deref(), Some("users/u1"));
+    assert_eq!(target.collection_id, "posts");
+}
+
+#[test]
+fn insert_collection_with_double_quoted_arg_is_a_column_list() {
+    let stmt = parse_sql("INSERT INTO collection(\"a/b/c\") SELECT x FROM users").unwrap();
+    match stmt {
+        StatementAst::InsertSelect(insert) => {
+            assert_eq!(insert.collection.collection_id, "collection");
+            assert_eq!(insert.columns, Some(vec!["a/b/c".to_string()]));
+        }
+        other => panic!("expected insert select, got {other:?}"),
+    }
+}

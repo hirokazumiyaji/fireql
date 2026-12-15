@@ -300,6 +300,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ## 7. Firestore Constraints (Validated at Query Time)
 
 - `UPDATE` / `DELETE` require a `WHERE` clause
+- A field cannot be repeated in `SELECT`, `SET`, `ORDER BY`, or among aggregation aliases, and `SET __name__` is not allowed
 - `INSERT SELECT` sources must be normal collections or `collection('...')`
 - `INSERT SELECT` does not support `VALUES`, `UPSERT`, aggregation, JOIN, or `collection_group()` sources
 - When using inequality operators (`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`), the first `ORDER BY` field must match the inequality field

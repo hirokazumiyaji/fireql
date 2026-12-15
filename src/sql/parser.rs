@@ -522,11 +522,15 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
                 "SELECT cannot mix aggregate functions with normal fields".to_string(),
             ));
         }
-        validate_unique_aggregate_aliases(&aggregates)?;
+        reject_duplicates(
+            aggregates.iter().map(|agg| agg.alias.as_str()),
+            "aggregation alias",
+        )?;
         Ok(SelectProjection::Aggregations(aggregates))
     } else if has_wildcard {
         Ok(SelectProjection::All)
     } else if !fields.is_empty() {
+        reject_duplicates(fields.iter().map(String::as_str), "SELECT field")?;
         Ok(SelectProjection::Fields(fields))
     } else {
         Err(FireqlError::Unsupported(
@@ -595,13 +599,12 @@ fn parse_single_field_arg(args: &FunctionArguments, label: &str) -> Result<Strin
     }
 }
 
-fn validate_unique_aggregate_aliases(aggregates: &[AggregationExpr]) -> Result<()> {
+fn reject_duplicates<'a>(names: impl IntoIterator<Item = &'a str>, context: &str) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
-    for agg in aggregates {
-        if !seen.insert(agg.alias.as_str()) {
+    for name in names {
+        if !seen.insert(name) {
             return Err(FireqlError::Unsupported(format!(
-                "Duplicate aggregation alias: {}",
-                agg.alias
+                "Duplicate {context}: {name}"
             )));
         }
     }
@@ -616,6 +619,8 @@ fn parse_order_and_limit_from_query_parts(
     for expr in order_by_exprs {
         order_by.push(parse_order_by_expr(&expr)?);
     }
+    // Firestore rejects a query that orders by the same field twice.
+    reject_duplicates(order_by.iter().map(|o| o.field.as_str()), "ORDER BY field")?;
 
     let limit = match limit_expr {
         Some(expr) => parse_limit_expr(&expr)?,
@@ -681,8 +686,16 @@ fn parse_assignments(
                 ))
             }
         };
+        // The document ID is not a field, so it cannot be part of an update mask.
+        if field == "__name__" {
+            return Err(FireqlError::Unsupported(
+                "SET __name__ is not supported".to_string(),
+            ));
+        }
         let value = parse_value_expr(&assignment.value)?;
         result.push((field, value));
     }
+    // A repeated field would yield a duplicated update mask path.
+    reject_duplicates(result.iter().map(|(field, _)| field.as_str()), "SET field")?;
     Ok(result)
 }

@@ -300,6 +300,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ## 7. Firestore 制約（実装で検証）
 
 - `UPDATE` / `DELETE` は `WHERE` 必須
+- `SELECT` / `SET` / `ORDER BY` のフィールドと集約のエイリアスは重複不可。`SET __name__` も不可
 - `INSERT SELECT` の source は通常 collection または `collection('...')` のみ対応
 - `INSERT SELECT` は `VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source 非対応
 - 不等号（`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`）がある場合、最初の `ORDER BY` が同じフィールドである必要がある
