@@ -368,7 +368,8 @@ fn collection_path_rejects_invalid() {
     ] {
         let err = parse_sql(&format!("SELECT * FROM collection('{bad}') WHERE x = 1")).unwrap_err();
         assert!(
-            err.to_string().contains(super::COLLECTION_PATH_ERR),
+            err.to_string()
+                .contains("expected a relative collection path"),
             "unexpected err for {bad:?}: {err}"
         );
     }
@@ -1329,18 +1330,6 @@ fn insert_collection_target_accepts_lowercase_and_extra_whitespace() {
     assert_eq!(target.collection_id, "posts");
 }
 
-#[test]
-fn insert_collection_with_double_quoted_arg_is_a_column_list() {
-    let stmt = parse_sql("INSERT INTO collection(\"a/b/c\") SELECT x FROM users").unwrap();
-    match stmt {
-        StatementAst::InsertSelect(insert) => {
-            assert_eq!(insert.collection.collection_id, "collection");
-            assert_eq!(insert.columns, Some(vec!["a/b/c".to_string()]));
-        }
-        other => panic!("expected insert select, got {other:?}"),
-    }
-}
-
 fn filter_fields(filter: &FilterExpr) -> Vec<&str> {
     match filter {
         FilterExpr::Compare { field, .. }
@@ -1479,4 +1468,87 @@ fn qualified_and_unqualified_duplicates_are_rejected() {
 fn qualified_set_name_is_rejected() {
     let err = parse_sql("UPDATE users u SET u.__name__ = 'x' WHERE b = 1").unwrap_err();
     assert!(err.to_string().contains("SET __name__"), "{err}");
+}
+
+#[test]
+fn field_paths_quote_non_simple_segments() {
+    let stmt = parse_sql(
+        "SELECT \"first-name\", \"a.b\", a.b FROM users WHERE \"first-name\" = 'x' ORDER BY \"a.b\"",
+    )
+    .unwrap();
+    match stmt {
+        StatementAst::Select(select) => {
+            match select.projection {
+                SelectProjection::Fields(fields) => {
+                    assert_eq!(fields, vec!["`first-name`", "`a.b`", "a.b"]);
+                }
+                other => panic!("expected fields, got {other:?}"),
+            }
+            match select.filter {
+                Some(FilterExpr::Compare { field, .. }) => assert_eq!(field, "`first-name`"),
+                other => panic!("expected compare, got {other:?}"),
+            }
+            assert_eq!(select.order_by[0].field, "`a.b`");
+        }
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn field_path_segments_round_trip() {
+    let segments = ["a", "first-name", "x.y", "back`tick\\"];
+    let path = field_path(segments);
+    assert_eq!(path, "a.`first-name`.`x.y`.`back\\`tick\\\\`");
+    assert_eq!(field_path_segments(&path), segments);
+}
+
+#[test]
+fn from_rejects_collection_name_with_slash() {
+    let err = parse_sql("SELECT * FROM \"users/u1/posts\"").unwrap_err();
+    assert!(err.to_string().contains("users/u1/posts"));
+}
+
+#[test]
+fn collection_group_rejects_invalid_collection_id() {
+    for sql in [
+        "SELECT * FROM collection_group('a/b')",
+        "SELECT * FROM collection_group('')",
+    ] {
+        assert!(parse_sql(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn insert_select_rejects_column_with_slash() {
+    let err = parse_sql("INSERT INTO collection(\"a/b/c\") SELECT name FROM users").unwrap_err();
+    assert!(err.to_string().contains("collection('path')"));
+}
+
+#[test]
+fn split_path_validates_document_paths() {
+    assert_eq!(
+        split_path("users/u1", PathKind::Document).unwrap(),
+        vec!["users", "u1"]
+    );
+    for path in ["/users/u1", "users", "users/u1/posts", "users//u1/x", ""] {
+        assert!(split_path(path, PathKind::Document).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn qualifier_is_stripped_by_segment_and_quoted_keys_are_kept() {
+    let stmt =
+        parse_sql("UPDATE users u SET u.\"a.b\" = 1, \"u.name\" = 2 WHERE u.\"first-name\" = 'x'")
+            .unwrap();
+    match stmt {
+        StatementAst::Update(update) => {
+            let fields: Vec<_> = update.assignments.iter().map(|(f, _)| f.as_str()).collect();
+            assert_eq!(fields, ["`a.b`", "`u.name`"]);
+            match update.filter {
+                FilterExpr::Compare { field, .. } => assert_eq!(field, "`first-name`"),
+                other => panic!("expected compare, got {other:?}"),
+            }
+        }
+        _ => panic!("expected update"),
+    }
 }

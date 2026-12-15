@@ -6,9 +6,9 @@ mod filter;
 mod table;
 
 use super::{
-    Aggregation, AggregationExpr, CollectionSpec, DeleteStatement, FilterExpr,
-    InsertSelectStatement, OrderBy, OrderDirection, SelectProjection, SelectStatement, SqlValue,
-    StatementAst, UpdateStatement,
+    field_path, field_path_segments, Aggregation, AggregationExpr, CollectionSpec, DeleteStatement,
+    FilterExpr, InsertSelectStatement, OrderBy, OrderDirection, SelectProjection, SelectStatement,
+    SqlValue, StatementAst, UpdateStatement,
 };
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
@@ -17,7 +17,7 @@ use sqlparser::ast::{
 };
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
-use table::object_name_to_string;
+use table::{object_name_to_field_path, object_name_to_string};
 
 pub(super) use filter::{parse_field_expr, parse_value_expr};
 pub(super) use table::{
@@ -238,7 +238,7 @@ pub(super) fn parse_insert_select(
             insert
                 .columns
                 .iter()
-                .map(object_name_to_string)
+                .map(object_name_to_field_path)
                 .collect::<Vec<_>>(),
         )
     };
@@ -255,6 +255,13 @@ fn validate_insert_select_projection(
     columns: Option<&[String]>,
     projection: &SelectProjection,
 ) -> Result<()> {
+    // `INSERT INTO collection("a/b") ...` parses as a column list on a
+    // collection named `collection`; reject it instead of writing there.
+    if let Some(column) = columns.into_iter().flatten().find(|c| c.contains('/')) {
+        return Err(FireqlError::Unsupported(format!(
+            "INSERT destination column `{column}` cannot contain '/'; use collection('path') for a collection path"
+        )));
+    }
     match (columns, projection) {
         (None, SelectProjection::All) => Ok(()),
         (None, SelectProjection::Fields(_)) => Err(FireqlError::Unsupported(
@@ -457,12 +464,13 @@ fn table_qualifier<'a>(collection: &'a CollectionSpec, alias: Option<&'a str>) -
 
 /// Fields are addressed relative to the queried collection, so a leading
 /// `qualifier.` would otherwise be sent to Firestore as a nested map path.
+/// Compared by segment so a quoted `"u.name"` key is never stripped.
 fn strip_qualifier(field: &mut String, qualifier: &str) {
-    if let Some(rest) = field
-        .strip_prefix(qualifier)
-        .and_then(|rest| rest.strip_prefix('.'))
-    {
-        *field = rest.to_string();
+    let segments = field_path_segments(field);
+    if let [head, rest @ ..] = segments.as_slice() {
+        if head == qualifier && !rest.is_empty() {
+            *field = field_path(rest.iter().map(String::as_str));
+        }
     }
 }
 
@@ -493,8 +501,8 @@ fn validate_join_filter_aliases(filter: &FilterExpr, right_names: &[&str]) -> Re
         | FilterExpr::ArrayContainsAny { field, .. }
         | FilterExpr::InList { field, .. }
         | FilterExpr::Unary { field, .. } => {
-            if let Some((prefix, _)) = field.split_once('.') {
-                if right_names.contains(&prefix) {
+            if let [prefix, _, ..] = field_path_segments(field).as_slice() {
+                if right_names.contains(&prefix.as_str()) {
                     return Err(FireqlError::Unsupported(format!(
                         "WHERE cannot reference the joined table `{prefix}`; filters apply to the left (FROM) table only"
                     )));
@@ -739,7 +747,7 @@ fn parse_assignments(
     let mut result = Vec::with_capacity(assignments.len());
     for assignment in assignments {
         let mut field = match &assignment.target {
-            AssignmentTarget::ColumnName(name) => object_name_to_string(name),
+            AssignmentTarget::ColumnName(name) => object_name_to_field_path(name),
             AssignmentTarget::Tuple(_) => {
                 return Err(FireqlError::Unsupported(
                     "Tuple assignment is not supported".to_string(),
