@@ -175,6 +175,8 @@ match output {
 
 `WHERE` is required.
 
+`UPDATE` writes only to documents that still exist. A matched document deleted before its write fails with `NOT_FOUND` instead of being recreated, is not counted in `affected`, and makes the statement report a partial failure.
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`

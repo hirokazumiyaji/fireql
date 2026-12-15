@@ -48,6 +48,7 @@ cat query.sql | fireql --project-id my-project
 ```
 
 Use `--batch-parallelism` to parallelize batch writes for INSERT SELECT/UPDATE/DELETE.
+`UPDATE` never recreates documents: a matched document deleted before its write counts as a failure.
 
 ```bash
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4

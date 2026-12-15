@@ -48,6 +48,7 @@ cat query.sql | fireql --project-id my-project
 ```
 
 `--batch-parallelism` で INSERT SELECT/UPDATE/DELETE のバッチ実行を並列化できます。
+`UPDATE` はドキュメントを再作成しません。一致後、書き込み前に削除されたドキュメントは失敗として数えられます。
 
 ```bash
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
