@@ -1,5 +1,6 @@
 mod batch;
 mod doc_name;
+mod field_path;
 mod insert_select;
 mod select;
 
@@ -66,8 +67,8 @@ pub async fn execute_stream<'a>(
     batch_parallelism: usize,
 ) -> Result<FireqlStream<'a>> {
     match stmt {
-        StatementAst::Select(select) if select.joins.is_none() => {
-            if matches!(select.projection, SelectProjection::Fields(_)) {
+        StatementAst::Select(select) if select.joins.is_empty() => {
+            if !matches!(select.projection, SelectProjection::Aggregations(_)) {
                 return Ok(FireqlStream::Rows(stream_select_rows(db, &select).await?));
             }
             Ok(FireqlStream::Completed(execute_select(db, select).await?))
