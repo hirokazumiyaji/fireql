@@ -21,7 +21,8 @@ use table::object_name_to_string;
 
 pub(super) use filter::{parse_field_expr, parse_value_expr};
 pub(super) use table::{
-    parse_insert_target, parse_table_with_joins, parse_table_with_joins_for_select,
+    parse_collection_args, parse_insert_target, parse_table_with_joins,
+    parse_table_with_joins_for_select,
 };
 
 pub(super) fn reject_function_modifiers(
@@ -55,7 +56,7 @@ fn reject_unsupported_clauses(clauses: &[(bool, &str)]) -> Result<()> {
 pub(super) fn expr_to_string_literal(expr: &Expr, context: &str) -> Result<String> {
     match expr {
         Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(s.clone()),
+            Value::SingleQuotedString(s) => Ok(s.clone()),
             _ => Err(FireqlError::Unsupported(format!(
                 "{context} expects a string literal"
             ))),
@@ -287,7 +288,7 @@ fn validate_insert_select_projection(
     }
 }
 
-pub(super) fn parse_query(query: Query) -> Result<StatementAst> {
+fn parse_query(query: Query) -> Result<StatementAst> {
     reject_unsupported_clauses(&[
         (query.with.is_some(), "WITH (CTE)"),
         (query.fetch.is_some(), "FETCH"),
@@ -608,9 +609,18 @@ fn parse_order_by_expr(expr: &OrderByExpr) -> Result<OrderBy> {
 fn parse_limit_expr(expr: &Expr) -> Result<Option<u32>> {
     match expr {
         Expr::Value(vws) => match &vws.value {
-            Value::Number(value, _) => value.parse::<u32>().map(Some).map_err(|_| {
-                FireqlError::Unsupported("LIMIT must be a non-negative integer".to_string())
-            }),
+            // Firestore sends LIMIT as an i32, so larger values would wrap to negatives.
+            Value::Number(value, _) => value
+                .parse::<i32>()
+                .ok()
+                .and_then(|limit| u32::try_from(limit).ok())
+                .map(Some)
+                .ok_or_else(|| {
+                    FireqlError::Unsupported(format!(
+                        "LIMIT must be an integer between 0 and {}",
+                        i32::MAX
+                    ))
+                }),
             _ => Err(FireqlError::Unsupported(
                 "LIMIT must be a numeric literal".to_string(),
             )),

@@ -21,7 +21,7 @@ use gcloud_sdk::google_cloud_auth::credentials::{
 use gcloud_sdk::google_cloud_auth::errors::CredentialsError;
 use http::header::{HeaderValue, AUTHORIZATION};
 use http::{Extensions, HeaderMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(crate) enum CredentialSource {
     FilePath(PathBuf),
@@ -100,6 +100,10 @@ fn credentials_from_json(json: &str) -> Result<Credentials> {
         }
     };
     credentials.map_err(|err| FireqlError::InvalidConfig(err.to_string()))
+}
+
+fn credentials_from_file(path: &Path) -> Result<Credentials> {
+    credentials_from_json(&std::fs::read_to_string(path)?)
 }
 
 pub struct FireqlConfig {
@@ -205,7 +209,7 @@ impl Fireql {
 
         let db = match config.credentials_source {
             Some(CredentialSource::FilePath(path)) => {
-                FirestoreDb::with_options_service_account_key_file(options, path).await?
+                FirestoreDb::with_options_auth(options, credentials_from_file(&path)?).await?
             }
             Some(CredentialSource::Json(json)) => {
                 FirestoreDb::with_options_auth(options, credentials_from_json(&json)?).await?
@@ -382,6 +386,57 @@ mod tests {
         assert!(
             matches!(err, FireqlError::InvalidConfig(message) if message.contains("not-a-credential"))
         );
+    }
+
+    const AUTHORIZED_USER_JSON: &str = r#"{
+        "type": "authorized_user",
+        "client_id": "test-client-id",
+        "client_secret": "test-client-secret",
+        "refresh_token": "test-refresh-token"
+    }"#;
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_authorized_user() {
+        credentials_from_json(AUTHORIZED_USER_JSON).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_impersonated_service_account() {
+        let json = serde_json::json!({
+            "type": "impersonated_service_account",
+            "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com:generateAccessToken",
+            "source_credentials": serde_json::from_str::<serde_json::Value>(AUTHORIZED_USER_JSON).unwrap(),
+        });
+        credentials_from_json(&json.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_json_accepts_external_account() {
+        let json = serde_json::json!({
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "credential_source": { "file": "/nonexistent/subject-token" },
+        });
+        credentials_from_json(&json.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credentials_from_file_accepts_non_service_account_files() {
+        let path =
+            std::env::temp_dir().join(format!("fireql-credentials-{}.json", std::process::id()));
+        std::fs::write(&path, AUTHORIZED_USER_JSON).unwrap();
+        let result = credentials_from_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn credentials_from_file_reports_missing_files() {
+        let err =
+            credentials_from_file(Path::new("/nonexistent/fireql-credentials.json")).unwrap_err();
+        assert!(matches!(err, FireqlError::Io(_)));
     }
 
     #[test]
