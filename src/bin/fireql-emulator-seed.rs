@@ -1,11 +1,5 @@
 use clap::Parser;
 use firestore::{FirestoreDb, FirestoreDbOptions};
-use gcloud_sdk::google_cloud_auth::credentials::{
-    CacheableResource, Credentials, CredentialsProvider, EntityTag,
-};
-use gcloud_sdk::google_cloud_auth::errors::CredentialsError;
-use http::header::{HeaderValue, AUTHORIZATION};
-use http::{Extensions, HeaderMap};
 use serde::Deserialize;
 use serde_json::Value;
 use std::env;
@@ -19,7 +13,8 @@ use std::path::{Path, PathBuf};
     about = "Seed reusable e2e data into the Firestore emulator"
 )]
 struct Cli {
-    #[arg(long)]
+    /// GCP project ID; falls back to GOOGLE_CLOUD_PROJECT, then GCLOUD_PROJECT
+    #[arg(long, env = "FIRESTORE_PROJECT_ID")]
     project_id: Option<String>,
 
     #[arg(long)]
@@ -46,54 +41,6 @@ struct DocumentSeed {
     data: Value,
 }
 
-struct CollectionTarget {
-    parent: Option<String>,
-    collection_id: String,
-}
-
-struct EmulatorCredentials {
-    authorization: HeaderValue,
-    entity_tag: EntityTag,
-}
-
-impl EmulatorCredentials {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let mut authorization = HeaderValue::from_static("Bearer owner");
-        authorization.set_sensitive(true);
-        Ok(Self {
-            authorization,
-            entity_tag: EntityTag::new(),
-        })
-    }
-}
-
-impl std::fmt::Debug for EmulatorCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("EmulatorCredentials")
-    }
-}
-
-impl CredentialsProvider for EmulatorCredentials {
-    async fn headers(
-        &self,
-        extensions: Extensions,
-    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
-        if extensions.get::<EntityTag>() == Some(&self.entity_tag) {
-            return Ok(CacheableResource::NotModified);
-        }
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, self.authorization.clone());
-        Ok(CacheableResource::New {
-            entity_tag: self.entity_tag.clone(),
-            data: headers,
-        })
-    }
-
-    async fn universe_domain(&self) -> Option<String> {
-        None
-    }
-}
-
 #[tokio::main]
 async fn main() {
     if let Err(err) = run().await {
@@ -111,9 +58,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let project_id = cli
         .project_id
-        .or_else(|| env::var("FIRESTORE_PROJECT_ID").ok())
         .or_else(|| env::var("GOOGLE_CLOUD_PROJECT").ok())
-        .unwrap_or_else(|| "fireql-emulator".to_string());
+        .or_else(|| env::var("GCLOUD_PROJECT").ok())
+        .ok_or("project_id is required (use --project-id or set FIRESTORE_PROJECT_ID / GOOGLE_CLOUD_PROJECT / GCLOUD_PROJECT)")?;
     let fixture_path = cli.fixture.unwrap_or_else(default_fixture_path);
     let fixture = read_fixture(&fixture_path)?;
 
@@ -121,15 +68,29 @@ async fn run() -> Result<(), Box<dyn Error>> {
     if let Some(database_id) = cli.database_id {
         options = options.with_database_id(database_id);
     }
-    let db =
-        FirestoreDb::with_options_auth(options, Credentials::from(EmulatorCredentials::new()?))
-            .await?;
+    let db = FirestoreDb::with_options(options).await?;
 
     let mut total_documents = 0;
     for collection in &fixture.collections {
-        let target = parse_collection_target(&db, &collection.path);
+        // Fixture paths are trusted, so the SQL-side validation is unnecessary here.
+        let (parent, collection_id) = match collection.path.rsplit_once('/') {
+            Some((parent_path, collection_id)) => (
+                format!("{}/{parent_path}", db.get_documents_path()),
+                collection_id,
+            ),
+            None => (db.get_documents_path().clone(), collection.path.as_str()),
+        };
         for document in &collection.documents {
-            upsert_document(&db, &target, document).await?;
+            // Without a mask or precondition, update creates the document or replaces it entirely.
+            let _: Value = db
+                .fluent()
+                .update()
+                .in_col(collection_id)
+                .document_id(&document.id)
+                .parent(&parent)
+                .object(&document.data)
+                .execute()
+                .await?;
         }
         total_documents += collection.documents.len();
         println!(
@@ -156,96 +117,4 @@ fn default_fixture_path() -> PathBuf {
 fn read_fixture(path: &Path) -> Result<Fixture, Box<dyn Error>> {
     let contents = fs::read_to_string(path)?;
     Ok(serde_json::from_str(&contents)?)
-}
-
-// Fixture paths are trusted, so the SQL-side validation is unnecessary here.
-fn parse_collection_target(db: &FirestoreDb, path: &str) -> CollectionTarget {
-    match path.rsplit_once('/') {
-        Some((parent, collection_id)) => CollectionTarget {
-            parent: Some(format!("{}/{parent}", db.get_documents_path())),
-            collection_id: collection_id.to_string(),
-        },
-        None => CollectionTarget {
-            parent: None,
-            collection_id: path.to_string(),
-        },
-    }
-}
-
-async fn upsert_document(
-    db: &FirestoreDb,
-    target: &CollectionTarget,
-    document: &DocumentSeed,
-) -> Result<(), Box<dyn Error>> {
-    let exists = match &target.parent {
-        Some(parent) => db
-            .fluent()
-            .select()
-            .by_id_in(&target.collection_id)
-            .parent(parent)
-            .obj::<Value>()
-            .one(&document.id)
-            .await?
-            .is_some(),
-        None => db
-            .fluent()
-            .select()
-            .by_id_in(&target.collection_id)
-            .obj::<Value>()
-            .one(&document.id)
-            .await?
-            .is_some(),
-    };
-
-    if exists {
-        match &target.parent {
-            Some(parent) => {
-                let _: Value = db
-                    .fluent()
-                    .update()
-                    .in_col(&target.collection_id)
-                    .document_id(&document.id)
-                    .parent(parent)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-            None => {
-                let _: Value = db
-                    .fluent()
-                    .update()
-                    .in_col(&target.collection_id)
-                    .document_id(&document.id)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-        }
-    } else {
-        match &target.parent {
-            Some(parent) => {
-                let _: Value = db
-                    .fluent()
-                    .insert()
-                    .into(&target.collection_id)
-                    .document_id(&document.id)
-                    .parent(parent)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-            None => {
-                let _: Value = db
-                    .fluent()
-                    .insert()
-                    .into(&target.collection_id)
-                    .document_id(&document.id)
-                    .object(&document.data)
-                    .execute()
-                    .await?;
-            }
-        }
-    }
-
-    Ok(())
 }
