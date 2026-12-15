@@ -106,7 +106,7 @@ fn insert_select_query_projection(projection: &Projection) -> Option<Projection>
 fn insert_parent_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
     match &collection.parent_path {
         Some(parent) => format!("{}/{parent}", db.get_documents_path()),
-        None => db.get_documents_path().to_string(),
+        None => db.get_documents_path().clone(),
     }
 }
 
