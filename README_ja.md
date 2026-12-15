@@ -155,9 +155,9 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 # または全テスト:
-cargo test --all
+cargo test --all --all-features
 ```
 
 固定の e2e データを emulator に投入したい場合は `fireql-emulator-seed` を使います。投入定義は `fixtures/emulator-e2e.json` にあります。
@@ -165,7 +165,7 @@ cargo test --all
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 投入後は次のようなクエリをそのまま使えます。

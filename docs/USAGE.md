@@ -329,7 +329,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-seed`.
@@ -337,7 +337,7 @@ To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 Queries available immediately after seeding:
