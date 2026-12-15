@@ -1,7 +1,7 @@
 use crate::error::{FireqlError, Result};
 use crate::sql::{
-    AggregationExpr, AggregationFunc, CollectionSpec, CompareOp, FilterExpr, OrderBy,
-    OrderDirection, Projection, SqlValue, UnaryOp,
+    AggregationExpr, CollectionSpec, CompareOp, FilterExpr, OrderBy, OrderDirection, SqlValue,
+    UnaryOp,
 };
 use chrono::{DateTime, Utc};
 use firestore::select_filter_builder::FirestoreQueryFilterBuilder;
@@ -39,7 +39,7 @@ pub fn plan_select(
     filter: Option<&FilterExpr>,
     order_by: &[OrderBy],
     limit: Option<u32>,
-    projection: Option<&Projection>,
+    return_only_fields: Option<&[String]>,
     documents_path: Option<&str>,
 ) -> Result<PlannedSelect> {
     validate_query_constraints(filter, order_by)?;
@@ -81,11 +81,6 @@ pub fn plan_select(
         Vec::new()
     };
 
-    let return_only_fields = match projection {
-        Some(Projection::Fields(fields)) => Some(fields.clone()),
-        _ => None,
-    };
-
     Ok(PlannedSelect {
         collection_id,
         parent,
@@ -93,7 +88,7 @@ pub fn plan_select(
         filter,
         order_by,
         limit,
-        return_only_fields,
+        return_only_fields: return_only_fields.map(<[String]>::to_vec),
     })
 }
 
@@ -114,25 +109,6 @@ pub fn plan_aggregation(
         return Err(FireqlError::InvalidQuery(
             "LIMIT is not supported in aggregation queries".to_string(),
         ));
-    }
-    for agg in aggregations {
-        match agg.func {
-            AggregationFunc::Count => {}
-            AggregationFunc::Sum => {
-                if agg.field.is_none() {
-                    return Err(FireqlError::InvalidQuery(
-                        "SUM requires a field".to_string(),
-                    ));
-                }
-            }
-            AggregationFunc::Avg => {
-                if agg.field.is_none() {
-                    return Err(FireqlError::InvalidQuery(
-                        "AVG requires a field".to_string(),
-                    ));
-                }
-            }
-        }
     }
     let select = plan_select(collection, filter, order_by, limit, None, documents_path)?;
     Ok(PlannedAggregation {
@@ -283,7 +259,7 @@ fn expand_reference_path(path: &str, documents_path: Option<&str>) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::{CollectionSpec, OrderDirection};
+    use crate::sql::{Aggregation, CollectionSpec, OrderDirection};
     use gcloud_sdk::google::firestore::v1::value::ValueType;
     use serde_json::Value as JsonValue;
 
@@ -568,8 +544,7 @@ mod tests {
             direction: OrderDirection::Asc,
         }];
         let agg = AggregationExpr {
-            func: AggregationFunc::Count,
-            field: None,
+            func: Aggregation::Count,
             alias: "count".to_string(),
         };
 
@@ -586,25 +561,6 @@ mod tests {
 
         let err = plan_aggregation(&collection(), Some(&filter), &[], Some(10), &[agg], None)
             .unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-    }
-
-    #[test]
-    fn sum_and_avg_require_field() {
-        let sum_agg = AggregationExpr {
-            func: AggregationFunc::Sum,
-            field: None,
-            alias: "s".to_string(),
-        };
-        let err = plan_aggregation(&collection(), None, &[], None, &[sum_agg], None).unwrap_err();
-        assert!(matches!(err, FireqlError::InvalidQuery(_)));
-
-        let avg_agg = AggregationExpr {
-            func: AggregationFunc::Avg,
-            field: None,
-            alias: "a".to_string(),
-        };
-        let err = plan_aggregation(&collection(), None, &[], None, &[avg_agg], None).unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
     }
 

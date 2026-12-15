@@ -102,11 +102,7 @@ fn build_row_data(
     field_names: Vec<String>,
     escape_formulas: bool,
 ) -> (Vec<String>, Vec<Vec<String>>) {
-    // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
-    // keeps them outside CSV formula-injection rules, unlike document values.
-    let mut header = vec!["id".to_string(), "path".to_string()];
-    header.extend(field_names.iter().map(|f| format!("data.{f}")));
-
+    let header = csv_header(&field_names);
     let data_rows: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row_record(row, &field_names, escape_formulas))
