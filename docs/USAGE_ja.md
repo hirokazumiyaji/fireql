@@ -243,9 +243,9 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 ### CSV / Table
 
-- `--format csv`: ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）。後続行だけが持つフィールドは列に出ません
+- `--format csv`: ストリーミングされる SELECT（単一コレクション、JOIN なし）では、ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）です。後続行だけが持つフィールドは列に出ません。JOIN などバッファ済みの結果では全行のフィールド union を使います
 - `--format table`: 表示用のため全行のフィールド union をバッファリングします
-- ライブラリから CSV を逐次書き出す場合は `write_csv_rows` を使えます
+- ライブラリからは、バッファ済みの行を `write_csv_rows`（union ヘッダ）で、ストリームを `write_csv_rows_stream`（先頭行ヘッダ）で CSV に書き出せます
 
 ## 7. Firestore 制約（実装で検証）
 

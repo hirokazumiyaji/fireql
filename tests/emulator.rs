@@ -1,6 +1,8 @@
 mod support;
 
-use fireql::{DocOutput, FireqlError, FireqlOutput, FireqlStream, FireqlValue};
+use fireql::{
+    write_csv_rows, DocOutput, FireqlError, FireqlOutput, FireqlStream, FireqlValue, Format,
+};
 use futures::TryStreamExt;
 use serde_json::json;
 use support::{
@@ -881,6 +883,66 @@ async fn emulator_left_join() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => panic!("expected rows"),
     }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn emulator_left_join_csv_keeps_columns_missing_from_first_row(
+) -> Result<(), Box<dyn std::error::Error>> {
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let suffix = unique_suffix();
+    let users_col = format!("fireql_ljoin_csv_users_{suffix}");
+    let orders_col = format!("fireql_ljoin_csv_orders_{suffix}");
+
+    create_test_doc(&db, &users_col, "u1", &json!({"name": "Alice"})).await?;
+    create_test_doc(&db, &users_col, "u2", &json!({"name": "Bob"})).await?;
+    create_test_doc(
+        &db,
+        &orders_col,
+        "o1",
+        &json!({"user_id": "u2", "amount": 100}),
+    )
+    .await?;
+
+    let sql =
+        format!("SELECT * FROM {users_col} u LEFT JOIN {orders_col} o ON u.__name__ = o.user_id");
+    let output = fireql.execute(&sql).await?;
+    let FireqlOutput::Rows(rows) = &output else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows[0].id, "u1");
+    assert!(!rows[0].data.contains_key("o.amount"));
+
+    let mut buf = Vec::new();
+    write_csv_rows(rows, &mut buf)?;
+    let written = String::from_utf8(buf)?;
+    assert_eq!(written, Format::Csv.format(&output, false)?);
+
+    let mut rdr = csv::Reader::from_reader(written.as_bytes());
+    let header = rdr.headers()?.clone();
+    let amount_col = header
+        .iter()
+        .position(|h| h == "data.o.amount")
+        .expect("data.o.amount column");
+    let records: Vec<csv::StringRecord> = rdr.records().collect::<Result<_, _>>()?;
+    assert_eq!(records.len(), 2);
+    assert_eq!(&records[0][amount_col], "");
+    assert_eq!(&records[1][amount_col], "100");
 
     Ok(())
 }

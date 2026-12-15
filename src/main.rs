@@ -109,7 +109,7 @@ fn write_completed_output<W: std::io::Write>(
     out: &mut W,
 ) -> Result<(), FireqlError> {
     match output {
-        FireqlOutput::Rows(rows) if format == Format::Csv => write_csv_rows(rows, out),
+        FireqlOutput::Rows(rows) if format == Format::Csv => write_csv_rows(&rows, out),
         output => {
             let formatted = format.format(&output, pretty)?;
             writeln!(out, "{formatted}")?;

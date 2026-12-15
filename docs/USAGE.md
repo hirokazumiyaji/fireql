@@ -243,9 +243,9 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 ### CSV / Table
 
-- `--format csv`: header columns come from the **first row's fields** only (row-streaming friendly). Fields that appear only on later rows are omitted from the header
+- `--format csv`: streamed SELECTs (single collection, no JOIN) take header columns from the **first row's fields** only (row-streaming friendly); fields that appear only on later rows are omitted. Buffered results such as JOINs use the union of all rows' fields
 - `--format table`: buffers a union of all fields (display-oriented)
-- Library callers can stream CSV with `write_csv_rows`
+- Library callers can write buffered rows as CSV with `write_csv_rows` (union header) or stream rows with `write_csv_rows_stream` (first-row header)
 
 ## 7. Firestore Constraints (Validated at Query Time)
 
