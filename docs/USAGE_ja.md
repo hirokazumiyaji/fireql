@@ -31,15 +31,26 @@ cat query.sql | ./target/release/fireql --project-id my-project
 | `--project-id` | GCP プロジェクト ID（必須。環境変数 `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` でも可） |
 | `--database-id` | Firestore database ID（省略時は `(default)`） |
 | `--credentials` | 認証情報の JSON ファイルのパス |
-| `--sql` | SQL を直接渡す（省略時は stdin から読む） |
+| `--sql` | SQL を直接渡す（省略時は stdin から読む。stdin が端末の場合はエラー） |
 | `--pretty` | JSON を整形出力 |
 | `--format` | 出力フォーマット（`json`（既定）/ `csv` / `table`） |
-| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1） |
+| `--batch-parallelism` | INSERT SELECT/UPDATE/DELETE のバッチ並列度（既定 1。1 以上を指定） |
+
+### 終了コード
+
+| コード | 意味 |
+|---|---|
+| `0` | 成功（`fireql ... \| head` のように出力の読み手が先に終了した場合も含む） |
+| `1` | その他のエラー |
+| `2` | コマンドライン引数が不正 |
+| `3` | 部分的な失敗。バッチ書き込みの途中で失敗し、一部の書き込みはすでに確定している |
 
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
 - 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
+
+Emulator を対象にしている場合（`FIRESTORE_EMULATOR_HOST` または `FireqlConfig::with_emulator_host`）は、設定された認証情報（`--credentials`、`with_credentials_*`、`with_authorized_user`、`with_access_token`）を無視してスタブのトークンを送ります。Emulator への平文 HTTP の接続で本物の認証情報が送られることはありません。
 
 ## 2. ライブラリ
 
@@ -173,7 +184,11 @@ match output {
 - `DELETE FROM collection_group('name') WHERE ...`
 - `DELETE FROM collection('...') WHERE ...`
 
-`WHERE` は必須です。
+`WHERE` は必須です。`SET profile.age = 30` のようなドット区切りのフィールドはネストしたマップのフィールドを更新し、同じマップ内の他のフィールドは保持されます。
+
+`UPDATE` は存在するドキュメントにのみ書き込みます。一致したドキュメントが書き込み前に削除された場合は、再作成されずに `NOT_FOUND` で失敗します。その件数は `affected` に含まれず、ステートメントは部分失敗として報告されます。
+
+SELECT / UPDATE / DELETE ではテーブル別名を使えます（`FROM users u`、`UPDATE users u`）。JOIN 以外では、WHERE / ORDER BY / SELECT / SET のフィールド先頭の `別名.`（別名がなければ `<collection>.`）は取り除かれ、`u.name` はトップレベルのフィールド `name` を指します。
 
 ### INSERT SELECT
 
@@ -181,7 +196,7 @@ match output {
 - `INSERT INTO collection('...') SELECT * FROM collection('...') WHERE ...`
 - `INSERT INTO <collection> (__name__, field1) SELECT __name__, field1 FROM <collection> WHERE ...`
 
-`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。
+`__name__` を destination column に含めた場合は元 document ID を使います。含めない場合は新しい document ID が生成されます。`VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source は未対応です。ドット区切りの destination column / source field（例: `(archive.age) SELECT profile.age`）はネストしたマップのフィールドとして読み書きします。
 
 ### JOIN
 
@@ -289,6 +304,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ## 7. Firestore 制約（実装で検証）
 
 - `UPDATE` / `DELETE` は `WHERE` 必須
+- `SELECT` / `SET` / `ORDER BY` のフィールドと集約のエイリアスは重複不可。`SET __name__` も不可
 - `INSERT SELECT` の source は通常 collection または `collection('...')` のみ対応
 - `INSERT SELECT` は `VALUES` / `UPSERT` / 集約 / JOIN / `collection_group()` source 非対応
 - 不等号（`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`）がある場合、最初の `ORDER BY` が同じフィールドである必要がある
@@ -329,7 +345,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 固定の e2e データを投入する場合は `fixtures/emulator-e2e.json` を `fireql-emulator-seed` で流し込みます。
@@ -337,7 +353,7 @@ cargo test --test emulator --test e2e_seed
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 投入後にそのまま使えるクエリ:

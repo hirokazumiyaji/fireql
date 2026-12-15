@@ -31,15 +31,26 @@ cat query.sql | ./target/release/fireql --project-id my-project
 | `--project-id` | GCP project ID (required; can also use env vars `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`) |
 | `--database-id` | Firestore database ID (defaults to `(default)`) |
 | `--credentials` | Path to a credentials JSON file |
-| `--sql` | SQL query string (reads from stdin if omitted) |
+| `--sql` | SQL query string (reads from stdin if omitted; an error when stdin is a terminal) |
 | `--pretty` | Pretty-print JSON output |
 | `--format` | Output format (`json` (default) / `csv` / `table`) |
-| `--batch-parallelism` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1) |
+| `--batch-parallelism` | Parallelism for INSERT SELECT/UPDATE/DELETE batch writes (default 1; must be at least 1) |
+
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (also when the output reader closes early, e.g. `fireql ... \| head`) |
+| `1` | Any other error |
+| `2` | Invalid command-line arguments |
+| `3` | Partial failure: a batch write failed after some writes were already committed |
 
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)
 - Credentials JSON file (`--credentials /path/to/credentials.json`): `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`
+
+When an emulator is targeted (`FIRESTORE_EMULATOR_HOST` or `FireqlConfig::with_emulator_host`), configured credentials (`--credentials`, `with_credentials_*`, `with_authorized_user`, `with_access_token`) are ignored and a stub token is sent instead, so real credentials never go over the emulator's plain HTTP connection.
 
 ## 2. Library
 
@@ -173,7 +184,11 @@ match output {
 - `DELETE FROM collection_group('name') WHERE ...`
 - `DELETE FROM collection('...') WHERE ...`
 
-`WHERE` is required.
+`WHERE` is required. Dotted fields such as `SET profile.age = 30` update the nested map field, leaving sibling fields intact.
+
+`UPDATE` writes only to documents that still exist. A matched document deleted before its write fails with `NOT_FOUND` instead of being recreated, is not counted in `affected`, and makes the statement report a partial failure.
+
+SELECT / UPDATE / DELETE accept a table alias (`FROM users u`, `UPDATE users u`). Outside JOIN, a leading `alias.` (or `<collection>.` when there is no alias) on WHERE / ORDER BY / SELECT / SET fields is removed, so `u.name` refers to the top-level field `name`.
 
 ### INSERT SELECT
 
@@ -181,7 +196,7 @@ match output {
 - `INSERT INTO collection('...') SELECT * FROM collection('...') WHERE ...`
 - `INSERT INTO <collection> (__name__, field1) SELECT __name__, field1 FROM <collection> WHERE ...`
 
-When `__name__` appears in the destination columns, the source document ID is reused. Without `__name__`, new document IDs are generated. `VALUES`, `UPSERT`, aggregation, JOIN, and `collection_group()` sources are not supported.
+When `__name__` appears in the destination columns, the source document ID is reused. Without `__name__`, new document IDs are generated. `VALUES`, `UPSERT`, aggregation, JOIN, and `collection_group()` sources are not supported. Dotted destination columns and source fields (e.g. `(archive.age) SELECT profile.age`) are read from and written to nested map fields.
 
 ### JOIN
 
@@ -289,6 +304,7 @@ SELECT AVG(score) FROM users WHERE active = true;
 ## 7. Firestore Constraints (Validated at Query Time)
 
 - `UPDATE` / `DELETE` require a `WHERE` clause
+- A field cannot be repeated in `SELECT`, `SET`, `ORDER BY`, or among aggregation aliases, and `SET __name__` is not allowed
 - `INSERT SELECT` sources must be normal collections or `collection('...')`
 - `INSERT SELECT` does not support `VALUES`, `UPSERT`, aggregation, JOIN, or `collection_group()` sources
 - When using inequality operators (`<`, `<=`, `>`, `>=`, `!=`, `NOT IN`), the first `ORDER BY` field must match the inequality field
@@ -329,7 +345,7 @@ gcloud beta emulators firestore start --host-port=localhost:8080
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
 export GOOGLE_CLOUD_PROJECT=fireql-emulator
-cargo test --test emulator --test e2e_seed
+cargo test --features emulator-seed --test emulator --test e2e_seed
 ```
 
 To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-seed`.
@@ -337,7 +353,7 @@ To load fixed e2e data, seed `fixtures/emulator-e2e.json` with `fireql-emulator-
 ```bash
 export FIRESTORE_EMULATOR_HOST=localhost:8080
 export FIRESTORE_PROJECT_ID=fireql-emulator
-cargo run --bin fireql-emulator-seed
+cargo run --features emulator-seed --bin fireql-emulator-seed
 ```
 
 Queries available immediately after seeding:

@@ -8,10 +8,7 @@ fn parse_select_with_filter_order_limit() {
             assert_eq!(select.collection.collection_id, "users");
             assert!(select.collection.parent_path.is_none());
             assert!(!select.collection.is_group);
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(select.projection, SelectProjection::All));
             assert!(select.filter.is_some());
             assert_eq!(select.order_by.len(), 1);
             assert_eq!(select.limit, Some(10));
@@ -29,10 +26,7 @@ fn parse_collection_group_select() {
             assert_eq!(select.collection.collection_id, "profiles");
             assert!(select.collection.parent_path.is_none());
             assert!(select.collection.is_group);
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::Fields(_))
-            ));
+            assert!(matches!(select.projection, SelectProjection::Fields(_)));
         }
         _ => panic!("expected select"),
     }
@@ -233,10 +227,7 @@ fn parse_insert_select_auto_id_copy() {
             assert_eq!(insert.collection.collection_id, "archived_users");
             assert!(insert.columns.is_none());
             assert_eq!(insert.source.collection.collection_id, "users");
-            assert!(matches!(
-                insert.source.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(insert.source.projection, SelectProjection::All));
             assert!(insert.source.filter.is_some());
         }
         other => panic!("expected insert select, got {other:?}"),
@@ -285,7 +276,7 @@ fn parse_insert_select_with_id_preservation_columns() {
             );
             assert!(matches!(
                 insert.source.projection,
-                SelectProjection::Fields(Projection::Fields(_))
+                SelectProjection::Fields(_)
             ));
         }
         other => panic!("expected insert select, got {other:?}"),
@@ -497,7 +488,7 @@ fn parse_count_aggregate() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Count));
+                assert!(matches!(aggs[0].func, Aggregation::Count));
                 assert_eq!(aggs[0].alias, "count");
             }
             _ => panic!("expected aggregation"),
@@ -513,9 +504,8 @@ fn parse_count_field_is_count_star() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Count));
+                assert!(matches!(aggs[0].func, Aggregation::Count));
                 assert_eq!(aggs[0].alias, "count");
-                assert!(aggs[0].field.is_none());
             }
             _ => panic!("expected aggregation"),
         },
@@ -530,7 +520,7 @@ fn parse_sum_aggregate_with_alias() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Sum));
+                assert_eq!(aggs[0].func, Aggregation::Sum("score".to_string()));
                 assert_eq!(aggs[0].alias, "total");
             }
             _ => panic!("expected aggregation"),
@@ -625,7 +615,7 @@ fn parse_inner_join() {
     match stmt {
         StatementAst::Select(select) => {
             assert_eq!(select.collection.collection_id, "users");
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join.len(), 1);
             assert_eq!(join[0].collection.collection_id, "orders");
             assert!(matches!(join[0].join_type, JoinType::Inner));
@@ -642,7 +632,7 @@ fn parse_left_join() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert!(matches!(join[0].join_type, JoinType::Left));
         }
         _ => panic!("expected select"),
@@ -654,7 +644,7 @@ fn parse_plain_join_as_inner() {
     let stmt = parse_sql("SELECT * FROM users u JOIN orders o ON u.id = o.user_id").unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert!(matches!(join[0].join_type, JoinType::Inner));
         }
         _ => panic!("expected select"),
@@ -714,7 +704,7 @@ fn parse_join_with_alias() {
     match stmt {
         StatementAst::Select(select) => {
             assert_eq!(select.alias.as_deref(), Some("u"));
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join[0].left_alias.as_deref(), Some("u"));
             assert_eq!(join[0].right_alias.as_deref(), Some("o"));
         }
@@ -730,7 +720,7 @@ fn parse_chained_join_reverses_right_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `i.order_id = o.__name__` は右側テーブル (i) が
             // 左辺にあるため、`o.__name__ = i.order_id` として解釈される。
@@ -752,7 +742,7 @@ fn parse_chained_join_keeps_preceding_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             assert_eq!(join[1].collection.collection_id, "items");
             assert_eq!(join[1].left_field, "__name__");
@@ -772,7 +762,7 @@ fn parse_chained_join_without_alias_reverses_right_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `items.order_id = orders.id` は右側テーブル
             // (items) が左辺にあるため、`orders.id = items.order_id` として
@@ -795,7 +785,7 @@ fn parse_chained_join_second_on_referencing_leading_table_is_reversed() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `i.item_ref = u.dept_id` は右側テーブル (i) が
             // 左辺にあるため、`u.dept_id = i.item_ref` として解釈される。
@@ -837,7 +827,7 @@ fn parse_join_with_qualified_fields() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => match &select.projection {
-            SelectProjection::Fields(Projection::Fields(fields)) => {
+            SelectProjection::Fields(fields) => {
                 assert_eq!(fields, &["u.name", "o.amount"]);
             }
             _ => panic!("expected fields projection"),
@@ -852,7 +842,7 @@ fn parse_join_with_where() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            assert!(select.joins.is_some());
+            assert!(!select.joins.is_empty());
             assert!(select.filter.is_some());
         }
         _ => panic!("expected select"),
@@ -913,7 +903,7 @@ fn parse_left_outer_join() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert!(matches!(join[0].join_type, JoinType::Left));
         }
         _ => panic!("expected select"),
@@ -927,7 +917,7 @@ fn parse_join_without_alias() {
     match stmt {
         StatementAst::Select(select) => {
             assert!(select.alias.is_none());
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join[0].left_alias.as_deref(), Some("users"));
             assert_eq!(join[0].right_alias.as_deref(), Some("orders"));
         }
@@ -949,10 +939,7 @@ fn select_wildcard_with_fields_is_all() {
     let stmt = parse_sql("SELECT *, name FROM users").unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(select.projection, SelectProjection::All));
         }
         _ => panic!("expected select"),
     }
@@ -1006,6 +993,107 @@ fn select_for_update_is_rejected() {
     assert!(matches!(err, FireqlError::Unsupported(_)));
 }
 
+fn assert_unsupported(sql: &str) {
+    let err = parse_sql(sql).unwrap_err();
+    assert!(
+        matches!(err, FireqlError::Unsupported(_)),
+        "{sql}: got {err:?}"
+    );
+}
+
+#[test]
+fn limit_by_is_rejected() {
+    assert_unsupported("SELECT * FROM users LIMIT 5 BY team");
+}
+
+#[test]
+fn order_by_nulls_first_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age NULLS FIRST");
+    assert_unsupported("SELECT * FROM users ORDER BY age DESC NULLS LAST");
+}
+
+#[test]
+fn order_by_with_fill_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age WITH FILL");
+}
+
+#[test]
+fn order_by_interpolate_is_rejected() {
+    assert_unsupported("SELECT * FROM users ORDER BY age WITH FILL INTERPOLATE (a AS a + 1)");
+}
+
+#[test]
+fn wildcard_except_is_rejected() {
+    assert_unsupported("SELECT * EXCEPT (age) FROM users");
+}
+
+#[test]
+fn wildcard_replace_is_rejected() {
+    assert_unsupported("SELECT * REPLACE (age AS years) FROM users");
+}
+
+#[test]
+fn qualified_wildcard_is_rejected() {
+    assert_unsupported("SELECT o.* FROM users u INNER JOIN orders o ON u.__name__ = o.user_id");
+}
+
+#[test]
+fn aggregate_order_by_is_rejected() {
+    assert_unsupported("SELECT SUM(age ORDER BY name) FROM users");
+}
+
+#[test]
+fn aggregate_limit_is_rejected() {
+    assert_unsupported("SELECT SUM(age LIMIT 1) FROM users");
+}
+
+#[test]
+fn aggregate_within_group_is_rejected() {
+    assert_unsupported("SELECT SUM(age) WITHIN GROUP (ORDER BY name) FROM users");
+}
+
+#[test]
+fn value_function_distinct_is_rejected() {
+    assert_unsupported("SELECT * FROM users WHERE ts = timestamp(DISTINCT '2024-01-01T00:00:00Z')");
+}
+
+#[test]
+fn value_function_over_is_rejected() {
+    assert_unsupported("SELECT * FROM users WHERE owner = ref('users/a') OVER ()");
+}
+
+#[test]
+fn table_alias_columns_are_rejected() {
+    assert_unsupported("SELECT * FROM users AS u(a, b)");
+}
+
+#[test]
+fn table_hints_are_rejected() {
+    assert_unsupported("SELECT * FROM users WITH (NOLOCK)");
+}
+
+#[test]
+fn empty_projection_is_rejected() {
+    assert_unsupported("SELECT FROM users");
+}
+
+#[test]
+fn quoted_current_timestamp_identifier_is_not_keyword() {
+    assert_unsupported("SELECT * FROM users WHERE ts = \"CURRENT_TIMESTAMP\"");
+}
+
+#[test]
+fn select_all_is_accepted() {
+    let stmt = parse_sql("SELECT ALL name FROM users").unwrap();
+    match stmt {
+        StatementAst::Select(select) => assert!(matches!(
+            select.projection,
+            SelectProjection::Fields(ref fields) if fields == &["name"]
+        )),
+        _ => panic!("expected select"),
+    }
+}
+
 fn parse_where(sql: &str) -> Result<FilterExpr> {
     match parse_sql(sql)? {
         StatementAst::Select(select) => Ok(select.filter.expect("filter")),
@@ -1043,4 +1131,352 @@ fn comparison_with_null_is_rejected() {
         assert!(matches!(err, FireqlError::InvalidQuery(_)), "{sql}: {err}");
         assert!(err.to_string().contains("IS NULL"), "{sql}: {err}");
     }
+}
+
+#[test]
+fn parse_in_list() {
+    let filter = parse_where("SELECT * FROM users WHERE status IN ('a', 'b')").unwrap();
+    match filter {
+        FilterExpr::InList {
+            field,
+            values,
+            negated,
+        } => {
+            assert_eq!(field, "status");
+            assert_eq!(
+                values,
+                vec![
+                    SqlValue::Literal(serde_json::json!("a")),
+                    SqlValue::Literal(serde_json::json!("b")),
+                ]
+            );
+            assert!(!negated);
+        }
+        other => panic!("expected InList, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_not_in_list() {
+    let filter = parse_where("SELECT * FROM users WHERE age NOT IN (1, 2)").unwrap();
+    assert!(matches!(
+        filter,
+        FilterExpr::InList { ref field, ref values, negated: true }
+            if field == "age" && values.len() == 2
+    ));
+}
+
+fn field_of(filter: &FilterExpr) -> &str {
+    match filter {
+        FilterExpr::Compare { field, .. } => field,
+        other => panic!("expected Compare, got {other:?}"),
+    }
+}
+
+#[test]
+fn chained_and_is_flattened() {
+    let filter = parse_where("SELECT * FROM users WHERE a = 1 AND b = 2 AND c = 3").unwrap();
+    match filter {
+        FilterExpr::And(filters) => {
+            let fields: Vec<_> = filters.iter().map(field_of).collect();
+            assert_eq!(fields, ["a", "b", "c"]);
+        }
+        other => panic!("expected And, got {other:?}"),
+    }
+}
+
+#[test]
+fn mixed_and_or_keeps_precedence_and_flattens_each_level() {
+    let filter =
+        parse_where("SELECT * FROM users WHERE a = 1 OR b = 2 AND c = 3 OR d = 4").unwrap();
+    let FilterExpr::Or(filters) = filter else {
+        panic!("expected Or");
+    };
+    assert_eq!(filters.len(), 3);
+    assert_eq!(field_of(&filters[0]), "a");
+    match &filters[1] {
+        FilterExpr::And(inner) => {
+            let fields: Vec<_> = inner.iter().map(field_of).collect();
+            assert_eq!(fields, ["b", "c"]);
+        }
+        other => panic!("expected And, got {other:?}"),
+    }
+    assert_eq!(field_of(&filters[2]), "d");
+}
+
+#[test]
+fn parenthesized_or_inside_and_is_not_merged() {
+    let filter = parse_where("SELECT * FROM users WHERE (a = 1 OR b = 2) AND c = 3").unwrap();
+    let FilterExpr::And(filters) = filter else {
+        panic!("expected And");
+    };
+    assert_eq!(filters.len(), 2);
+    assert!(matches!(&filters[0], FilterExpr::Or(inner) if inner.len() == 2));
+    assert_eq!(field_of(&filters[1]), "c");
+}
+
+fn compare_value(sql: &str) -> SqlValue {
+    match parse_where(sql).unwrap() {
+        FilterExpr::Compare { value, .. } => value,
+        other => panic!("expected Compare, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_numeric_literals() {
+    let cases = [
+        ("-5", serde_json::json!(-5)),
+        ("1.5", serde_json::json!(1.5)),
+        ("-2.25", serde_json::json!(-2.25)),
+        ("1e3", serde_json::json!(1000.0)),
+        ("9223372036854775807", serde_json::json!(i64::MAX)),
+        ("-9223372036854775808", serde_json::json!(i64::MIN)),
+    ];
+    for (literal, expected) in cases {
+        let sql = format!("SELECT * FROM users WHERE n = {literal}");
+        assert_eq!(
+            compare_value(&sql),
+            SqlValue::Literal(expected),
+            "{literal}"
+        );
+    }
+}
+
+#[test]
+fn unary_minus_requires_numeric_literal() {
+    let err = parse_where("SELECT * FROM users WHERE n = -'a'").unwrap_err();
+    assert!(err.to_string().contains("Unary minus"), "{err}");
+}
+
+#[test]
+fn duplicate_aggregation_alias_is_rejected() {
+    for sql in [
+        "SELECT COUNT(*), COUNT(age) FROM users",
+        "SELECT SUM(a) AS x, AVG(b) AS x FROM users",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(
+            err.to_string().contains("Duplicate aggregation alias"),
+            "{sql}: {err}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_select_field_is_rejected() {
+    let err = parse_sql("SELECT a, a FROM users").unwrap_err();
+    assert!(
+        err.to_string().contains("Duplicate SELECT field: a"),
+        "{err}"
+    );
+}
+
+#[test]
+fn duplicate_set_field_is_rejected() {
+    let err = parse_sql("UPDATE users SET a = 1, a = 2 WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("Duplicate SET field: a"), "{err}");
+}
+
+#[test]
+fn set_name_is_rejected() {
+    let err = parse_sql("UPDATE users SET __name__ = 'x' WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("SET __name__"), "{err}");
+}
+
+#[test]
+fn duplicate_order_by_field_is_rejected() {
+    for sql in [
+        "SELECT * FROM users ORDER BY a, a DESC",
+        "DELETE FROM users WHERE b = 1 ORDER BY a, a",
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(
+            err.to_string().contains("Duplicate ORDER BY field: a"),
+            "{sql}: {err}"
+        );
+    }
+}
+
+fn insert_target(sql: &str) -> CollectionSpec {
+    match parse_sql(sql).unwrap() {
+        StatementAst::InsertSelect(insert) => insert.collection,
+        other => panic!("expected insert select, got {other:?}"),
+    }
+}
+
+#[test]
+fn insert_collection_target_allows_parens_inside_quotes() {
+    let target = insert_target("INSERT INTO collection('a(b)/c/d)') SELECT * FROM users");
+    assert_eq!(target.parent_path.as_deref(), Some("a(b)/c"));
+    assert_eq!(target.collection_id, "d)");
+}
+
+#[test]
+fn insert_collection_target_rejects_unclosed_paren() {
+    let err = parse_sql("INSERT INTO collection('a/b/c' SELECT * FROM users").unwrap_err();
+    assert!(
+        err.to_string().contains("Unclosed collection() target"),
+        "{err}"
+    );
+}
+
+#[test]
+fn insert_collection_target_accepts_lowercase_and_extra_whitespace() {
+    let target = insert_target(
+        "  insert\n  into   collection (  'users/u1/posts'  )\n  select * from users",
+    );
+    assert_eq!(target.parent_path.as_deref(), Some("users/u1"));
+    assert_eq!(target.collection_id, "posts");
+}
+
+#[test]
+fn insert_collection_with_double_quoted_arg_is_a_column_list() {
+    let stmt = parse_sql("INSERT INTO collection(\"a/b/c\") SELECT x FROM users").unwrap();
+    match stmt {
+        StatementAst::InsertSelect(insert) => {
+            assert_eq!(insert.collection.collection_id, "collection");
+            assert_eq!(insert.columns, Some(vec!["a/b/c".to_string()]));
+        }
+        other => panic!("expected insert select, got {other:?}"),
+    }
+}
+
+fn filter_fields(filter: &FilterExpr) -> Vec<&str> {
+    match filter {
+        FilterExpr::Compare { field, .. }
+        | FilterExpr::ArrayContains { field, .. }
+        | FilterExpr::ArrayContainsAny { field, .. }
+        | FilterExpr::InList { field, .. }
+        | FilterExpr::Unary { field, .. } => vec![field.as_str()],
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            filters.iter().flat_map(filter_fields).collect()
+        }
+    }
+}
+
+fn parse_select_stmt(sql: &str) -> SelectStatement {
+    match parse_sql(sql).unwrap() {
+        StatementAst::Select(select) => select,
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn select_strips_alias_from_filter_and_order_by() {
+    let select = parse_select_stmt("SELECT * FROM users u WHERE u.name = 'x' ORDER BY u.name");
+    assert_eq!(filter_fields(select.filter.as_ref().unwrap()), vec!["name"]);
+    assert_eq!(select.order_by[0].field, "name");
+}
+
+#[test]
+fn select_strips_alias_from_projection() {
+    let select = parse_select_stmt("SELECT u.name, u.profile.age FROM users u");
+    match select.projection {
+        SelectProjection::Fields(fields) => {
+            assert_eq!(fields, vec!["name", "profile.age"]);
+        }
+        other => panic!("expected fields, got {other:?}"),
+    }
+}
+
+#[test]
+fn select_strips_alias_from_aggregation_field() {
+    let select = parse_select_stmt("SELECT SUM(u.amount) FROM users u");
+    match select.projection {
+        SelectProjection::Aggregations(aggs) => {
+            assert_eq!(aggs[0].func, Aggregation::Sum("amount".to_string()));
+        }
+        other => panic!("expected aggregations, got {other:?}"),
+    }
+}
+
+#[test]
+fn select_strips_collection_name_qualifier_without_alias() {
+    let select = parse_select_stmt("SELECT * FROM users WHERE users.name = 'x'");
+    assert_eq!(filter_fields(select.filter.as_ref().unwrap()), vec!["name"]);
+}
+
+#[test]
+fn select_keeps_nested_path_not_starting_with_qualifier() {
+    let select =
+        parse_select_stmt("SELECT * FROM users u WHERE profile.age > 1 AND u.profile.age < 9");
+    assert_eq!(
+        filter_fields(select.filter.as_ref().unwrap()),
+        vec!["profile.age", "profile.age"]
+    );
+}
+
+#[test]
+fn join_select_strips_left_alias_from_filter_but_keeps_projection() {
+    let select = parse_select_stmt(
+        "SELECT u.name, o.amount FROM users u INNER JOIN orders o ON u.__name__ = o.user_id \
+         WHERE u.active = true",
+    );
+    assert_eq!(
+        filter_fields(select.filter.as_ref().unwrap()),
+        vec!["active"]
+    );
+    match select.projection {
+        SelectProjection::Fields(fields) => {
+            assert_eq!(fields, vec!["u.name", "o.amount"]);
+        }
+        other => panic!("expected fields, got {other:?}"),
+    }
+}
+
+#[test]
+fn delete_strips_alias_from_filter_and_order_by() {
+    match parse_sql("DELETE FROM users u WHERE u.x = 1 ORDER BY u.x LIMIT 1").unwrap() {
+        StatementAst::Delete(delete) => {
+            assert_eq!(filter_fields(&delete.filter), vec!["x"]);
+            assert_eq!(delete.order_by[0].field, "x");
+        }
+        _ => panic!("expected delete"),
+    }
+}
+
+#[test]
+fn update_strips_alias_from_assignments_filter_and_order_by() {
+    match parse_sql("UPDATE users u SET u.status = 'x' WHERE u.status = 'y' ORDER BY u.n LIMIT 1")
+        .unwrap()
+    {
+        StatementAst::Update(update) => {
+            assert_eq!(update.assignments[0].0, "status");
+            assert_eq!(filter_fields(&update.filter), vec!["status"]);
+            assert_eq!(update.order_by[0].field, "n");
+        }
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn update_strips_collection_name_qualifier_without_alias() {
+    match parse_sql("UPDATE users SET users.status = 'x' WHERE status = 'y'").unwrap() {
+        StatementAst::Update(update) => assert_eq!(update.assignments[0].0, "status"),
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn qualified_and_unqualified_duplicates_are_rejected() {
+    for (sql, message) in [
+        ("SELECT u.a, a FROM users u", "Duplicate SELECT field: a"),
+        (
+            "UPDATE users u SET u.a = 1, a = 2 WHERE b = 1",
+            "Duplicate SET field: a",
+        ),
+        (
+            "DELETE FROM users u WHERE b = 1 ORDER BY u.a, a",
+            "Duplicate ORDER BY field: a",
+        ),
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(err.to_string().contains(message), "{sql}: {err}");
+    }
+}
+
+#[test]
+fn qualified_set_name_is_rejected() {
+    let err = parse_sql("UPDATE users u SET u.__name__ = 'x' WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("SET __name__"), "{err}");
 }

@@ -102,11 +102,7 @@ fn build_row_data(
     field_names: Vec<String>,
     escape_formulas: bool,
 ) -> (Vec<String>, Vec<Vec<String>>) {
-    // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
-    // keeps them outside CSV formula-injection rules, unlike document values.
-    let mut header = vec!["id".to_string(), "path".to_string()];
-    header.extend(field_names.iter().map(|f| format!("data.{f}")));
-
+    let header = csv_header(&field_names);
     let data_rows: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row_record(row, &field_names, escape_formulas))
@@ -125,35 +121,27 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
             }
             let field_names = collect_field_names_first_row(rows);
             let (header, data_rows) = build_row_data(rows, field_names, true);
-            wtr.write_record(&header).map_err(csv_error)?;
+            wtr.write_record(&header)?;
             for record in &data_rows {
-                wtr.write_record(record).map_err(csv_error)?;
+                wtr.write_record(record)?;
             }
         }
         FireqlOutput::Affected { affected } => {
-            wtr.write_record(["affected"]).map_err(csv_error)?;
-            wtr.write_record([affected.to_string()])
-                .map_err(csv_error)?;
+            wtr.write_record(["affected"])?;
+            wtr.write_record([affected.to_string()])?;
         }
         FireqlOutput::Aggregation(map) => {
             if map.is_empty() {
                 return Ok(String::new());
             }
             let (keys, values) = aggregation_row(map);
-            wtr.write_record(keys.iter().map(|k| k.as_str()))
-                .map_err(csv_error)?;
-            wtr.write_record(&values).map_err(csv_error)?;
+            wtr.write_record(keys.iter().map(|k| k.as_str()))?;
+            wtr.write_record(&values)?;
         }
     }
 
-    let bytes = wtr
-        .into_inner()
-        .map_err(|e| crate::error::FireqlError::Format(e.into_error().to_string()))?;
+    let bytes = wtr.into_inner().map_err(|e| e.into_error())?;
     Ok(String::from_utf8(bytes).expect("CSV output is always valid UTF-8"))
-}
-
-fn csv_error(e: csv::Error) -> crate::error::FireqlError {
-    crate::error::FireqlError::Format(e.to_string())
 }
 
 /// Writes SELECT rows as CSV using the first row's field set as the header.
@@ -173,13 +161,11 @@ pub fn write_csv_rows<W: std::io::Write>(
     let header = csv_header(&field_names);
 
     let mut wtr = csv::Writer::from_writer(&mut out);
-    wtr.write_record(&header).map_err(csv_error)?;
-    wtr.write_record(row_record(&first, &field_names, true))
-        .map_err(csv_error)?;
+    wtr.write_record(&header)?;
+    wtr.write_record(row_record(&first, &field_names, true))?;
     flush_csv(&mut wtr)?;
     for row in rows {
-        wtr.write_record(row_record(&row, &field_names, true))
-            .map_err(csv_error)?;
+        wtr.write_record(row_record(&row, &field_names, true))?;
         flush_csv(&mut wtr)?;
     }
     Ok(())
@@ -200,8 +186,7 @@ fn csv_header(field_names: &[String]) -> Vec<String> {
 }
 
 fn flush_csv<W: std::io::Write>(wtr: &mut csv::Writer<W>) -> Result<()> {
-    wtr.flush()
-        .map_err(|e| crate::error::FireqlError::Format(e.to_string()))
+    Ok(wtr.flush()?)
 }
 
 /// Streams SELECT rows as CSV as they arrive, flushing after every row so
@@ -221,12 +206,10 @@ where
         let row = row?;
         if first {
             field_names = first_row_field_names(&row);
-            wtr.write_record(csv_header(&field_names))
-                .map_err(csv_error)?;
+            wtr.write_record(csv_header(&field_names))?;
             first = false;
         }
-        wtr.write_record(row_record(&row, &field_names, true))
-            .map_err(csv_error)?;
+        wtr.write_record(row_record(&row, &field_names, true))?;
         flush_csv(&mut wtr)?;
     }
     Ok(())
@@ -865,6 +848,30 @@ mod tests {
             recorder.flushes >= 3,
             "expected at least one flush per element, got {}",
             recorder.flushes
+        );
+    }
+
+    struct ClosedPipe;
+
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn csv_write_to_closed_pipe_surfaces_io_error() {
+        let FireqlOutput::Rows(rows) = sample_rows() else {
+            unreachable!()
+        };
+        let err = write_csv_rows(rows, ClosedPipe).unwrap_err();
+        assert!(
+            matches!(&err, FireqlError::Io(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "{err:?}"
         );
     }
 }

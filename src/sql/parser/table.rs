@@ -9,23 +9,20 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 
-pub(in crate::sql) fn parse_table_with_joins(table: &TableWithJoins) -> Result<CollectionSpec> {
+pub(in crate::sql) fn parse_table_with_joins(
+    table: &TableWithJoins,
+) -> Result<(CollectionSpec, Option<String>)> {
     if !table.joins.is_empty() {
         return Err(FireqlError::Unsupported(
             "JOIN is not supported".to_string(),
         ));
     }
-    parse_table_factor(&table.relation)
+    parse_table_factor_with_alias(&table.relation)
 }
 
 pub(in crate::sql) fn parse_table_with_joins_for_select(
     table: &TableWithJoins,
-) -> Result<(CollectionSpec, Option<String>, Option<Vec<JoinSpec>>)> {
-    if table.joins.is_empty() {
-        let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
-        return Ok((collection, alias, None));
-    }
-
+) -> Result<(CollectionSpec, Option<String>, Vec<JoinSpec>)> {
     let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
     let mut join_specs = Vec::with_capacity(table.joins.len());
     // Chained JOIN では 2 つ目以降の JOIN の ON 句が、先頭テーブルだけでなく
@@ -118,7 +115,7 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
         preceding_names.push(right_name);
     }
 
-    Ok((collection, alias, Some(join_specs)))
+    Ok((collection, alias, join_specs))
 }
 
 fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec, Option<String>)> {
@@ -128,13 +125,17 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
             alias,
             args,
             sample,
+            with_hints,
             ..
         } => {
-            if sample.is_some() {
-                return Err(FireqlError::Unsupported(
-                    "TABLESAMPLE is not supported".to_string(),
-                ));
-            }
+            super::reject_unsupported_clauses(&[
+                (sample.is_some(), "TABLESAMPLE"),
+                (!with_hints.is_empty(), "Table hints"),
+                (
+                    alias.as_ref().is_some_and(|a| !a.columns.is_empty()),
+                    "Table alias column list",
+                ),
+            ])?;
             if let Some(tfa) = args {
                 let func_name = object_name_to_string(name);
                 if func_name.eq_ignore_ascii_case("collection_group") {
@@ -190,10 +191,6 @@ fn parse_compound_ident_expr(expr: &Expr) -> Result<(Option<String>, String)> {
             "JOIN ON clause requires field references in the form table.field or field".to_string(),
         )),
     }
-}
-
-fn parse_table_factor(factor: &TableFactor) -> Result<CollectionSpec> {
-    parse_table_factor_with_alias(factor).map(|(spec, _)| spec)
 }
 
 /// Extracts the single string argument of `collection()` / `collection_group()`,

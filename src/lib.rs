@@ -168,9 +168,9 @@ impl FireqlConfig {
     /// URL) instead of the production API.
     ///
     /// Callers do not need to set `FIRESTORE_EMULATOR_HOST`, so the endpoint can
-    /// change per connection without mutating the process environment. Unless
-    /// credentials are configured explicitly, a stub token is used because the
-    /// emulator does not authenticate requests.
+    /// change per connection without mutating the process environment. When an
+    /// emulator is targeted (by this option or `FIRESTORE_EMULATOR_HOST`), any
+    /// configured credentials are ignored and a stub token is sent instead.
     pub fn with_emulator_host(mut self, host: impl Into<String>) -> Self {
         self.emulator_host = Some(host.into());
         self
@@ -203,32 +203,36 @@ impl Fireql {
         if let Some(database_id) = config.database_id {
             options = options.with_database_id(database_id);
         }
-        if let Some(host) = config.emulator_host.as_deref() {
-            options = options.with_firebase_api_url(emulator_api_url(host));
-        }
+        let emulator_host = config
+            .emulator_host
+            .or_else(|| std::env::var("FIRESTORE_EMULATOR_HOST").ok());
 
-        let db = match config.credentials_source {
-            Some(CredentialSource::FilePath(path)) => {
-                FirestoreDb::with_options_auth(options, credentials_from_file(&path)?).await?
+        // The emulator is reached over plain HTTP and does not authenticate, so
+        // real credentials must never be sent to it (#118).
+        let db = if let Some(host) = emulator_host {
+            options = options.with_firebase_api_url(emulator_api_url(&host));
+            FirestoreDb::with_options_auth(
+                options,
+                Credentials::from(StaticBearerCredentials::new("owner")?),
+            )
+            .await?
+        } else {
+            match config.credentials_source {
+                Some(CredentialSource::FilePath(path)) => {
+                    FirestoreDb::with_options_auth(options, credentials_from_file(&path)?).await?
+                }
+                Some(CredentialSource::Json(json)) => {
+                    FirestoreDb::with_options_auth(options, credentials_from_json(&json)?).await?
+                }
+                Some(CredentialSource::AccessToken(token)) => {
+                    FirestoreDb::with_options_auth(
+                        options,
+                        Credentials::from(StaticBearerCredentials::new(&token)?),
+                    )
+                    .await?
+                }
+                None => FirestoreDb::with_options(options).await?,
             }
-            Some(CredentialSource::Json(json)) => {
-                FirestoreDb::with_options_auth(options, credentials_from_json(&json)?).await?
-            }
-            Some(CredentialSource::AccessToken(token)) => {
-                FirestoreDb::with_options_auth(
-                    options,
-                    Credentials::from(StaticBearerCredentials::new(&token)?),
-                )
-                .await?
-            }
-            None if config.emulator_host.is_some() => {
-                FirestoreDb::with_options_auth(
-                    options,
-                    Credentials::from(StaticBearerCredentials::new("owner")?),
-                )
-                .await?
-            }
-            None => FirestoreDb::with_options(options).await?,
         };
 
         Ok(Self {
@@ -333,6 +337,13 @@ mod tests {
     }
 
     #[test]
+    fn with_database_id_sets_database() {
+        assert!(FireqlConfig::new("my-project").database_id.is_none());
+        let config = FireqlConfig::new("my-project").with_database_id("secondary");
+        assert_eq!(config.database_id.as_deref(), Some("secondary"));
+    }
+
+    #[test]
     fn default_config_has_no_emulator_host() {
         let config = FireqlConfig::new("my-project");
         assert!(config.emulator_host.is_none());
@@ -386,6 +397,40 @@ mod tests {
         assert!(
             matches!(err, FireqlError::InvalidConfig(message) if message.contains("not-a-credential"))
         );
+    }
+
+    // Fireql::new connects eagerly, so the emulator endpoint must accept TCP.
+    fn local_emulator_config() -> (std::net::TcpListener, FireqlConfig) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        (
+            listener,
+            FireqlConfig::new("my-project").with_emulator_host(host),
+        )
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_credentials_path() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_credentials_path("/nonexistent/creds.json"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_credentials_json() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_credentials_json(r#"{"type":"not-a-credential"}"#))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn emulator_host_ignores_access_token() {
+        let (_listener, config) = local_emulator_config();
+        Fireql::new(config.with_access_token("token\nwith\nnewlines"))
+            .await
+            .unwrap();
     }
 
     const AUTHORIZED_USER_JSON: &str = r#"{
