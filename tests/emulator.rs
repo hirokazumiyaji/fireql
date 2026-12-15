@@ -91,6 +91,46 @@ async fn emulator_select_update_delete() -> Result<(), Box<dyn std::error::Error
 }
 
 #[tokio::test]
+async fn emulator_alias_qualified_fields_address_top_level_fields(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(project_id) = emulator_project_id() else {
+        return Ok(());
+    };
+    let db = open_db(&project_id).await?;
+    let fireql = open_fireql(&project_id).await?;
+
+    let collection = format!("fireql_alias_{}", unique_suffix());
+    create_test_doc(&db, &collection, "doc1", &json!({ "status": "y" })).await?;
+
+    let update_sql = format!("UPDATE {collection} u SET u.status = 'x' WHERE u.status = 'y'");
+    match fireql.execute(&update_sql).await? {
+        FireqlOutput::Affected { affected } => assert_eq!(affected, 1),
+        _ => panic!("expected affected"),
+    }
+
+    let select_sql = format!("SELECT u.status FROM {collection} u WHERE u.status = 'x'");
+    match fireql.execute(&select_sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), 1);
+            match rows[0].data.get("status") {
+                Some(FireqlValue::String(status)) => assert_eq!(status, "x"),
+                other => panic!("expected updated status, got {other:?}"),
+            }
+            assert!(!rows[0].data.contains_key("u"));
+        }
+        _ => panic!("expected rows"),
+    }
+
+    let delete_sql = format!("DELETE FROM {collection} c WHERE c.status = 'x'");
+    match fireql.execute(&delete_sql).await? {
+        FireqlOutput::Affected { affected } => assert_eq!(affected, 1),
+        _ => panic!("expected affected"),
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_update_order_by_limit() -> Result<(), Box<dyn std::error::Error>> {
     let Some(project_id) = emulator_project_id() else {
         return Ok(());

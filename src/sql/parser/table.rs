@@ -9,13 +9,15 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 
-pub(in crate::sql) fn parse_table_with_joins(table: &TableWithJoins) -> Result<CollectionSpec> {
+pub(in crate::sql) fn parse_table_with_joins(
+    table: &TableWithJoins,
+) -> Result<(CollectionSpec, Option<String>)> {
     if !table.joins.is_empty() {
         return Err(FireqlError::Unsupported(
             "JOIN is not supported".to_string(),
         ));
     }
-    parse_table_factor(&table.relation)
+    parse_table_factor_with_alias(&table.relation)
 }
 
 pub(in crate::sql) fn parse_table_with_joins_for_select(
@@ -167,10 +169,6 @@ fn parse_compound_ident_expr(expr: &Expr) -> Result<(Option<String>, String)> {
             "JOIN ON clause requires field references in the form table.field or field".to_string(),
         )),
     }
-}
-
-fn parse_table_factor(factor: &TableFactor) -> Result<CollectionSpec> {
-    parse_table_factor_with_alias(factor).map(|(spec, _)| spec)
 }
 
 /// Extracts the single string argument of `collection()` / `collection_group()`,

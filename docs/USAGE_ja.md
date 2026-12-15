@@ -188,6 +188,8 @@ match output {
 
 `UPDATE` は存在するドキュメントにのみ書き込みます。一致したドキュメントが書き込み前に削除された場合は、再作成されずに `NOT_FOUND` で失敗します。その件数は `affected` に含まれず、ステートメントは部分失敗として報告されます。
 
+SELECT / UPDATE / DELETE ではテーブル別名を使えます（`FROM users u`、`UPDATE users u`）。JOIN 以外では、WHERE / ORDER BY / SELECT / SET のフィールド先頭の `別名.`（別名がなければ `<collection>.`）は取り除かれ、`u.name` はトップレベルのフィールド `name` を指します。
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`

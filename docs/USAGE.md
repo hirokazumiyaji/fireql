@@ -188,6 +188,8 @@ match output {
 
 `UPDATE` writes only to documents that still exist. A matched document deleted before its write fails with `NOT_FOUND` instead of being recreated, is not counted in `affected`, and makes the statement report a partial failure.
 
+SELECT / UPDATE / DELETE accept a table alias (`FROM users u`, `UPDATE users u`). Outside JOIN, a leading `alias.` (or `<collection>.` when there is no alias) on WHERE / ORDER BY / SELECT / SET fields is removed, so `u.name` refers to the top-level field `name`.
+
 ### INSERT SELECT
 
 - `INSERT INTO <collection> SELECT * FROM <collection> WHERE ...`

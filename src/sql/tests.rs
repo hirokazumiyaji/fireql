@@ -1282,3 +1282,143 @@ fn insert_collection_with_double_quoted_arg_is_a_column_list() {
         other => panic!("expected insert select, got {other:?}"),
     }
 }
+
+fn filter_fields(filter: &FilterExpr) -> Vec<&str> {
+    match filter {
+        FilterExpr::Compare { field, .. }
+        | FilterExpr::ArrayContains { field, .. }
+        | FilterExpr::ArrayContainsAny { field, .. }
+        | FilterExpr::InList { field, .. }
+        | FilterExpr::Unary { field, .. } => vec![field.as_str()],
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            filters.iter().flat_map(filter_fields).collect()
+        }
+    }
+}
+
+fn parse_select_stmt(sql: &str) -> SelectStatement {
+    match parse_sql(sql).unwrap() {
+        StatementAst::Select(select) => select,
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn select_strips_alias_from_filter_and_order_by() {
+    let select = parse_select_stmt("SELECT * FROM users u WHERE u.name = 'x' ORDER BY u.name");
+    assert_eq!(filter_fields(select.filter.as_ref().unwrap()), vec!["name"]);
+    assert_eq!(select.order_by[0].field, "name");
+}
+
+#[test]
+fn select_strips_alias_from_projection() {
+    let select = parse_select_stmt("SELECT u.name, u.profile.age FROM users u");
+    match select.projection {
+        SelectProjection::Fields(fields) => {
+            assert_eq!(fields, vec!["name", "profile.age"]);
+        }
+        other => panic!("expected fields, got {other:?}"),
+    }
+}
+
+#[test]
+fn select_strips_alias_from_aggregation_field() {
+    let select = parse_select_stmt("SELECT SUM(u.amount) FROM users u");
+    match select.projection {
+        SelectProjection::Aggregations(aggs) => {
+            assert_eq!(aggs[0].func, Aggregation::Sum("amount".to_string()));
+        }
+        other => panic!("expected aggregations, got {other:?}"),
+    }
+}
+
+#[test]
+fn select_strips_collection_name_qualifier_without_alias() {
+    let select = parse_select_stmt("SELECT * FROM users WHERE users.name = 'x'");
+    assert_eq!(filter_fields(select.filter.as_ref().unwrap()), vec!["name"]);
+}
+
+#[test]
+fn select_keeps_nested_path_not_starting_with_qualifier() {
+    let select =
+        parse_select_stmt("SELECT * FROM users u WHERE profile.age > 1 AND u.profile.age < 9");
+    assert_eq!(
+        filter_fields(select.filter.as_ref().unwrap()),
+        vec!["profile.age", "profile.age"]
+    );
+}
+
+#[test]
+fn join_select_strips_left_alias_from_filter_but_keeps_projection() {
+    let select = parse_select_stmt(
+        "SELECT u.name, o.amount FROM users u INNER JOIN orders o ON u.__name__ = o.user_id \
+         WHERE u.active = true",
+    );
+    assert_eq!(
+        filter_fields(select.filter.as_ref().unwrap()),
+        vec!["active"]
+    );
+    match select.projection {
+        SelectProjection::Fields(fields) => {
+            assert_eq!(fields, vec!["u.name", "o.amount"]);
+        }
+        other => panic!("expected fields, got {other:?}"),
+    }
+}
+
+#[test]
+fn delete_strips_alias_from_filter_and_order_by() {
+    match parse_sql("DELETE FROM users u WHERE u.x = 1 ORDER BY u.x LIMIT 1").unwrap() {
+        StatementAst::Delete(delete) => {
+            assert_eq!(filter_fields(&delete.filter), vec!["x"]);
+            assert_eq!(delete.order_by[0].field, "x");
+        }
+        _ => panic!("expected delete"),
+    }
+}
+
+#[test]
+fn update_strips_alias_from_assignments_filter_and_order_by() {
+    match parse_sql("UPDATE users u SET u.status = 'x' WHERE u.status = 'y' ORDER BY u.n LIMIT 1")
+        .unwrap()
+    {
+        StatementAst::Update(update) => {
+            assert_eq!(update.assignments[0].0, "status");
+            assert_eq!(filter_fields(&update.filter), vec!["status"]);
+            assert_eq!(update.order_by[0].field, "n");
+        }
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn update_strips_collection_name_qualifier_without_alias() {
+    match parse_sql("UPDATE users SET users.status = 'x' WHERE status = 'y'").unwrap() {
+        StatementAst::Update(update) => assert_eq!(update.assignments[0].0, "status"),
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn qualified_and_unqualified_duplicates_are_rejected() {
+    for (sql, message) in [
+        ("SELECT u.a, a FROM users u", "Duplicate SELECT field: a"),
+        (
+            "UPDATE users u SET u.a = 1, a = 2 WHERE b = 1",
+            "Duplicate SET field: a",
+        ),
+        (
+            "DELETE FROM users u WHERE b = 1 ORDER BY u.a, a",
+            "Duplicate ORDER BY field: a",
+        ),
+    ] {
+        let err = parse_sql(sql).unwrap_err();
+        assert!(err.to_string().contains(message), "{sql}: {err}");
+    }
+}
+
+#[test]
+fn qualified_set_name_is_rejected() {
+    let err = parse_sql("UPDATE users u SET u.__name__ = 'x' WHERE b = 1").unwrap_err();
+    assert!(err.to_string().contains("SET __name__"), "{err}");
+}

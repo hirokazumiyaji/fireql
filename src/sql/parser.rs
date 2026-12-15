@@ -112,15 +112,17 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                 (update.output.is_some(), "OUTPUT"),
                 (update.or.is_some(), "UPDATE OR ..."),
             ])?;
-            let collection = parse_table_with_joins(&update.table)?;
-            let filter = update
+            let (collection, alias) = parse_table_with_joins(&update.table)?;
+            let qualifier = table_qualifier(&collection, alias.as_deref());
+            let mut filter = update
                 .selection
                 .map(|expr| filter::parse_filter_expr(&expr))
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
-            let assignments = parse_assignments(update.assignments)?;
+            strip_filter_qualifier(&mut filter, qualifier);
+            let assignments = parse_assignments(update.assignments, qualifier)?;
             let (order_by, limit) =
-                parse_order_and_limit_from_query_parts(update.order_by, update.limit)?;
+                parse_order_and_limit_from_query_parts(update.order_by, update.limit, qualifier)?;
             Ok(StatementAst::Update(UpdateStatement {
                 collection,
                 assignments,
@@ -145,14 +147,16 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                     "Only one FROM source is supported in DELETE".to_string(),
                 ));
             }
-            let collection = parse_table_with_joins(&from[0])?;
-            let filter = delete
+            let (collection, alias) = parse_table_with_joins(&from[0])?;
+            let qualifier = table_qualifier(&collection, alias.as_deref());
+            let mut filter = delete
                 .selection
                 .map(|expr| filter::parse_filter_expr(&expr))
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
+            strip_filter_qualifier(&mut filter, qualifier);
             let (order_by, limit) =
-                parse_order_and_limit_from_query_parts(delete.order_by, delete.limit)?;
+                parse_order_and_limit_from_query_parts(delete.order_by, delete.limit, qualifier)?;
             Ok(StatementAst::Delete(DeleteStatement {
                 collection,
                 filter,
@@ -391,7 +395,9 @@ fn parse_select(
     }
 
     let (collection, alias, joins) = parse_table_with_joins_for_select(&select.from[0])?;
-    let projection = parse_projection(&select.projection)?;
+    let qualifier = table_qualifier(&collection, alias.as_deref());
+    // JOIN rows keep alias-prefixed keys, so a JOIN projection must stay qualified.
+    let projection = parse_projection(&select.projection, joins.is_empty().then_some(qualifier))?;
 
     if !joins.is_empty() && matches!(projection, SelectProjection::Aggregations(_)) {
         return Err(FireqlError::Unsupported(
@@ -399,11 +405,15 @@ fn parse_select(
         ));
     }
 
-    let filter = select
+    let mut filter = select
         .selection
         .map(|expr| filter::parse_filter_expr(&expr))
         .transpose()?;
-    let (order_by, limit) = parse_order_and_limit_from_query_parts(order_by_exprs, limit_expr)?;
+    if let Some(filter) = &mut filter {
+        strip_filter_qualifier(filter, qualifier);
+    }
+    let (order_by, limit) =
+        parse_order_and_limit_from_query_parts(order_by_exprs, limit_expr, qualifier)?;
 
     if !joins.is_empty() && !order_by.is_empty() {
         return Err(FireqlError::Unsupported(
@@ -439,6 +449,38 @@ fn parse_select(
     }))
 }
 
+/// The name a statement's own fields may be qualified with: the alias if any,
+/// otherwise the collection id.
+fn table_qualifier<'a>(collection: &'a CollectionSpec, alias: Option<&'a str>) -> &'a str {
+    alias.unwrap_or(&collection.collection_id)
+}
+
+/// Fields are addressed relative to the queried collection, so a leading
+/// `qualifier.` would otherwise be sent to Firestore as a nested map path.
+fn strip_qualifier(field: &mut String, qualifier: &str) {
+    if let Some(rest) = field
+        .strip_prefix(qualifier)
+        .and_then(|rest| rest.strip_prefix('.'))
+    {
+        *field = rest.to_string();
+    }
+}
+
+fn strip_filter_qualifier(filter: &mut FilterExpr, qualifier: &str) {
+    match filter {
+        FilterExpr::Compare { field, .. }
+        | FilterExpr::ArrayContains { field, .. }
+        | FilterExpr::ArrayContainsAny { field, .. }
+        | FilterExpr::InList { field, .. }
+        | FilterExpr::Unary { field, .. } => strip_qualifier(field, qualifier),
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            for f in filters {
+                strip_filter_qualifier(f, qualifier);
+            }
+        }
+    }
+}
+
 /// In a JOIN query the WHERE filter is pushed to the left (FROM) collection
 /// query only, so a field qualified by a joined table's alias (e.g. `o.amount`)
 /// would otherwise be sent to Firestore as a left-side map path and silently
@@ -469,7 +511,12 @@ fn validate_join_filter_aliases(filter: &FilterExpr, right_names: &[&str]) -> Re
     }
 }
 
-fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
+fn parse_projection(items: &[SelectItem], qualifier: Option<&str>) -> Result<SelectProjection> {
+    let unqualify = |field: &mut String| {
+        if let Some(qualifier) = qualifier {
+            strip_qualifier(field, qualifier);
+        }
+    };
     let mut fields = Vec::new();
     let mut aggregates = Vec::new();
     let mut has_wildcard = false;
@@ -492,15 +539,18 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
                 ));
             }
             SelectItem::UnnamedExpr(expr) => {
-                if let Some(agg) = parse_aggregate_expr(expr, None)? {
+                if let Some(mut agg) = parse_aggregate_expr(expr, None)? {
+                    unqualify_aggregation(&mut agg.func, unqualify);
                     aggregates.push(agg);
                 } else {
-                    let field = parse_field_expr(expr)?;
+                    let mut field = parse_field_expr(expr)?;
+                    unqualify(&mut field);
                     fields.push(field);
                 }
             }
             SelectItem::ExprWithAlias { expr, alias } => {
-                if let Some(agg) = parse_aggregate_expr(expr, Some(alias.value.clone()))? {
+                if let Some(mut agg) = parse_aggregate_expr(expr, Some(alias.value.clone()))? {
+                    unqualify_aggregation(&mut agg.func, unqualify);
                     aggregates.push(agg);
                 } else {
                     return Err(FireqlError::Unsupported(
@@ -536,6 +586,12 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
         Err(FireqlError::Unsupported(
             "SELECT requires at least one projection item".to_string(),
         ))
+    }
+}
+
+fn unqualify_aggregation(func: &mut Aggregation, unqualify: impl Fn(&mut String)) {
+    if let Aggregation::Sum(field) | Aggregation::Avg(field) = func {
+        unqualify(field);
     }
 }
 
@@ -614,10 +670,13 @@ fn reject_duplicates<'a>(names: impl IntoIterator<Item = &'a str>, context: &str
 fn parse_order_and_limit_from_query_parts(
     order_by_exprs: Vec<OrderByExpr>,
     limit_expr: Option<Expr>,
+    qualifier: &str,
 ) -> Result<(Vec<OrderBy>, Option<u32>)> {
     let mut order_by = Vec::new();
     for expr in order_by_exprs {
-        order_by.push(parse_order_by_expr(&expr)?);
+        let mut order = parse_order_by_expr(&expr)?;
+        strip_qualifier(&mut order.field, qualifier);
+        order_by.push(order);
     }
     // Firestore rejects a query that orders by the same field twice.
     reject_duplicates(order_by.iter().map(|o| o.field.as_str()), "ORDER BY field")?;
@@ -675,10 +734,11 @@ fn parse_limit_expr(expr: &Expr) -> Result<Option<u32>> {
 
 fn parse_assignments(
     assignments: Vec<sqlparser::ast::Assignment>,
+    qualifier: &str,
 ) -> Result<Vec<(String, SqlValue)>> {
     let mut result = Vec::with_capacity(assignments.len());
     for assignment in assignments {
-        let field = match &assignment.target {
+        let mut field = match &assignment.target {
             AssignmentTarget::ColumnName(name) => object_name_to_string(name),
             AssignmentTarget::Tuple(_) => {
                 return Err(FireqlError::Unsupported(
@@ -686,6 +746,7 @@ fn parse_assignments(
                 ))
             }
         };
+        strip_qualifier(&mut field, qualifier);
         // The document ID is not a field, so it cannot be part of an update mask.
         if field == "__name__" {
             return Err(FireqlError::Unsupported(
