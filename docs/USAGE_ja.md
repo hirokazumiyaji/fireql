@@ -168,7 +168,7 @@ SELECT * FROM users u INNER JOIN orders o ON u.__name__ = o.user_id
 
 - 比較: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - `IN`, `NOT IN`
-- `IS NULL`, `IS NOT NULL`
+- `IS NULL`, `IS NOT NULL`（`a = NULL` や `a IN (NULL)` のような `NULL` との比較・`IN` リストはエラーになります。`IS [NOT] NULL` を使ってください）
 - `AND`, `OR`
 - `array_contains(field, value)`
 - `array_contains_any(field, [v1, v2, ...])`

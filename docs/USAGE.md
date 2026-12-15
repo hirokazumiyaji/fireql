@@ -168,7 +168,7 @@ Only string / integer / boolean / document ID values can be used as join keys. N
 
 - Comparison: `=`, `!=`, `<`, `<=`, `>`, `>=`
 - `IN`, `NOT IN`
-- `IS NULL`, `IS NOT NULL`
+- `IS NULL`, `IS NOT NULL` (comparisons and `IN` lists with `NULL`, such as `a = NULL` or `a IN (NULL)`, are rejected as invalid queries; use `IS [NOT] NULL` instead)
 - `AND`, `OR`
 - `array_contains(field, value)`
 - `array_contains_any(field, [v1, v2, ...])`
