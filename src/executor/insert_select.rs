@@ -1,4 +1,4 @@
-use super::batch::{count_batch_outcome, drain_batch_results, FireqlWrite, BATCH_LIMIT};
+use super::batch::{drain_batch_results, write_batch, BATCH_LIMIT};
 use super::doc_name::parse_doc_name;
 use super::select::stream_planned_select;
 use crate::error::{FireqlError, Result};
@@ -47,31 +47,25 @@ pub(super) async fn execute_insert_select(
             let projection = projection.clone();
             async move {
                 let chunk = chunk_result?;
-                let chunk_len = chunk.len();
                 let parent = insert_parent_path(&db, &collection);
-                let writer = db.create_simple_batch_writer().await?;
-                let mut batch = writer.new_batch();
+                let mut writes = Vec::with_capacity(chunk.len());
 
                 for doc in chunk {
                     let parts = build_insert_select_parts(doc, columns.as_deref(), &projection)?;
                     let id = parts.id.unwrap_or_else(generate_document_id);
                     let doc_path = format!("{parent}/{}/{}", collection.collection_id, id);
                     let insert_doc = firestore_document_from_map(&doc_path, parts.fields)?;
-                    batch.add(FireqlWrite(Write {
+                    writes.push(Write {
                         update_mask: None,
                         update_transforms: vec![],
                         current_document: Some(Precondition {
                             condition_type: Some(precondition::ConditionType::Exists(false)),
                         }),
                         operation: Some(write::Operation::Update(insert_doc)),
-                    }))?;
+                    });
                 }
 
-                let response = batch.write().await?;
-                Ok::<(usize, Option<String>), FireqlError>(count_batch_outcome(
-                    &response.statuses,
-                    chunk_len,
-                ))
+                write_batch(&db, writes).await
             }
         })
         .buffer_unordered(batch_parallelism);
