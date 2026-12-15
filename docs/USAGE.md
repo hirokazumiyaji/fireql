@@ -30,7 +30,7 @@ cat query.sql | ./target/release/fireql --project-id my-project
 |---|---|
 | `--project-id` | GCP project ID (required; can also use env vars `FIRESTORE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`) |
 | `--database-id` | Firestore database ID (defaults to `(default)`) |
-| `--credentials` | Path to a service account JSON key file |
+| `--credentials` | Path to a credentials JSON file |
 | `--sql` | SQL query string (reads from stdin if omitted) |
 | `--pretty` | Pretty-print JSON output |
 | `--format` | Output format (`json` (default) / `csv` / `table`) |
@@ -39,7 +39,7 @@ cat query.sql | ./target/release/fireql --project-id my-project
 ### Authentication
 
 - ADC (`gcloud auth application-default login`, etc.)
-- Service account JSON (`--credentials /path/to/key.json`)
+- Credentials JSON file (`--credentials /path/to/credentials.json`): `service_account`, `authorized_user`, `impersonated_service_account`, or `external_account`
 
 ## 2. Library
 

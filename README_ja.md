@@ -56,7 +56,7 @@ fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" -
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
 
 ## ライブラリ
 
