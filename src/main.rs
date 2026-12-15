@@ -306,7 +306,8 @@ mod tests {
     fn partial_failure_has_dedicated_exit_code() {
         let partial = FireqlError::PartialFailure {
             affected: 3,
-            error: "boom".to_string(),
+            failed: 1,
+            first_error: Box::new(FireqlError::MissingWhere),
         };
         assert_eq!(exit_code(&partial), EXIT_PARTIAL_FAILURE);
         assert_eq!(exit_code(&FireqlError::MissingWhere), 1);
