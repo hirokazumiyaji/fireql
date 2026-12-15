@@ -6,9 +6,9 @@ mod filter;
 mod table;
 
 use super::{
-    AggregationExpr, AggregationFunc, CollectionSpec, DeleteStatement, FilterExpr,
-    InsertSelectStatement, OrderBy, OrderDirection, Projection, SelectProjection, SelectStatement,
-    SqlValue, StatementAst, UpdateStatement,
+    Aggregation, AggregationExpr, CollectionSpec, DeleteStatement, FilterExpr,
+    InsertSelectStatement, OrderBy, OrderDirection, SelectProjection, SelectStatement, SqlValue,
+    StatementAst, UpdateStatement,
 };
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
@@ -113,7 +113,7 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                 .ok_or(FireqlError::MissingWhere)?;
             let assignments = parse_assignments(update.assignments)?;
             let (order_by, limit) =
-                parse_order_and_limit_from_query_parts(Some(update.order_by), update.limit)?;
+                parse_order_and_limit_from_query_parts(update.order_by, update.limit)?;
             Ok(StatementAst::Update(UpdateStatement {
                 collection,
                 assignments,
@@ -145,7 +145,7 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
             let (order_by, limit) =
-                parse_order_and_limit_from_query_parts(Some(delete.order_by), delete.limit)?;
+                parse_order_and_limit_from_query_parts(delete.order_by, delete.limit)?;
             Ok(StatementAst::Delete(DeleteStatement {
                 collection,
                 filter,
@@ -215,7 +215,7 @@ pub(super) fn parse_insert_select(
             "collection_group() is not supported in INSERT SELECT".to_string(),
         ));
     }
-    if source.joins.is_some() {
+    if !source.joins.is_empty() {
         return Err(FireqlError::Unsupported(
             "JOIN is not supported in INSERT SELECT".to_string(),
         ));
@@ -245,15 +245,15 @@ fn validate_insert_select_projection(
     projection: &SelectProjection,
 ) -> Result<()> {
     match (columns, projection) {
-        (None, SelectProjection::Fields(Projection::All)) => Ok(()),
-        (None, SelectProjection::Fields(Projection::Fields(_))) => Err(FireqlError::Unsupported(
+        (None, SelectProjection::All) => Ok(()),
+        (None, SelectProjection::Fields(_)) => Err(FireqlError::Unsupported(
             "INSERT SELECT without destination columns requires SELECT *".to_string(),
         )),
         (None, SelectProjection::Aggregations(_))
         | (Some(_), SelectProjection::Aggregations(_)) => Err(FireqlError::Unsupported(
             "Aggregation is not supported in INSERT SELECT".to_string(),
         )),
-        (Some(columns), SelectProjection::Fields(Projection::All)) => {
+        (Some(columns), SelectProjection::All) => {
             if columns.is_empty() {
                 return Err(FireqlError::Unsupported(
                     "INSERT destination columns cannot be empty".to_string(),
@@ -264,7 +264,7 @@ fn validate_insert_select_projection(
                     .to_string(),
             ))
         }
-        (Some(columns), SelectProjection::Fields(Projection::Fields(fields))) => {
+        (Some(columns), SelectProjection::Fields(fields)) => {
             if columns.is_empty() {
                 return Err(FireqlError::Unsupported(
                     "INSERT destination columns cannot be empty".to_string(),
@@ -375,7 +375,7 @@ fn parse_select(
     let (collection, alias, joins) = parse_table_with_joins_for_select(&select.from[0])?;
     let projection = parse_projection(&select.projection)?;
 
-    if joins.is_some() && matches!(projection, SelectProjection::Aggregations(_)) {
+    if !joins.is_empty() && matches!(projection, SelectProjection::Aggregations(_)) {
         return Err(FireqlError::Unsupported(
             "Aggregation with JOIN is not supported".to_string(),
         ));
@@ -385,21 +385,20 @@ fn parse_select(
         .selection
         .map(|expr| filter::parse_filter_expr(&expr))
         .transpose()?;
-    let (order_by, limit) =
-        parse_order_and_limit_from_query_parts(Some(order_by_exprs), limit_expr)?;
+    let (order_by, limit) = parse_order_and_limit_from_query_parts(order_by_exprs, limit_expr)?;
 
-    if joins.is_some() && !order_by.is_empty() {
+    if !joins.is_empty() && !order_by.is_empty() {
         return Err(FireqlError::Unsupported(
             "ORDER BY is not supported with JOIN".to_string(),
         ));
     }
-    if joins.is_some() && limit.is_some() {
+    if !joins.is_empty() && limit.is_some() {
         return Err(FireqlError::Unsupported(
             "LIMIT is not supported with JOIN".to_string(),
         ));
     }
 
-    if let (Some(joins), Some(filter)) = (&joins, &filter) {
+    if let Some(filter) = &filter {
         let right_names: Vec<&str> = joins
             .iter()
             .map(|j| {
@@ -495,11 +494,11 @@ fn parse_projection(items: &[SelectItem]) -> Result<SelectProjection> {
         validate_unique_aggregate_aliases(&aggregates)?;
         Ok(SelectProjection::Aggregations(aggregates))
     } else if has_wildcard {
-        Ok(SelectProjection::Fields(Projection::All))
+        Ok(SelectProjection::All)
     } else if !fields.is_empty() {
-        Ok(SelectProjection::Fields(Projection::Fields(fields)))
+        Ok(SelectProjection::Fields(fields))
     } else {
-        Ok(SelectProjection::Fields(Projection::All))
+        Ok(SelectProjection::All)
     }
 }
 
@@ -515,36 +514,19 @@ fn parse_aggregate_expr(expr: &Expr, alias: Option<String>) -> Result<Option<Agg
     let name_lower = name.to_ascii_lowercase();
     let alias = alias.unwrap_or_else(|| name_lower.clone());
 
-    match name_lower.as_str() {
+    let func = match name_lower.as_str() {
         "count" => {
-            let field = parse_count_arg(&function.args)?;
-            Ok(Some(AggregationExpr {
-                func: AggregationFunc::Count,
-                field,
-                alias,
-            }))
+            parse_count_arg(&function.args)?;
+            Aggregation::Count
         }
-        "sum" => {
-            let field = parse_single_field_arg(&function.args, "SUM")?;
-            Ok(Some(AggregationExpr {
-                func: AggregationFunc::Sum,
-                field: Some(field),
-                alias,
-            }))
-        }
-        "avg" => {
-            let field = parse_single_field_arg(&function.args, "AVG")?;
-            Ok(Some(AggregationExpr {
-                func: AggregationFunc::Avg,
-                field: Some(field),
-                alias,
-            }))
-        }
-        _ => Ok(None),
-    }
+        "sum" => Aggregation::Sum(parse_single_field_arg(&function.args, "SUM")?),
+        "avg" => Aggregation::Avg(parse_single_field_arg(&function.args, "AVG")?),
+        _ => return Ok(None),
+    };
+    Ok(Some(AggregationExpr { func, alias }))
 }
 
-fn parse_count_arg(args: &FunctionArguments) -> Result<Option<String>> {
+fn parse_count_arg(args: &FunctionArguments) -> Result<()> {
     let args = extract_function_arg_list(args)?;
     if args.len() != 1 {
         return Err(FireqlError::Unsupported(
@@ -552,9 +534,9 @@ fn parse_count_arg(args: &FunctionArguments) -> Result<Option<String>> {
         ));
     }
     match &args[0] {
-        sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => Ok(None),
+        sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => Ok(()),
         sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => match expr {
-            Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Value(_) => Ok(None),
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Value(_) => Ok(()),
             _ => Err(FireqlError::Unsupported(
                 "COUNT supports field, literal, or *".to_string(),
             )),
@@ -594,11 +576,11 @@ fn validate_unique_aggregate_aliases(aggregates: &[AggregationExpr]) -> Result<(
 }
 
 fn parse_order_and_limit_from_query_parts(
-    order_by_exprs: Option<Vec<OrderByExpr>>,
+    order_by_exprs: Vec<OrderByExpr>,
     limit_expr: Option<Expr>,
 ) -> Result<(Vec<OrderBy>, Option<u32>)> {
     let mut order_by = Vec::new();
-    for expr in order_by_exprs.unwrap_or_default() {
+    for expr in order_by_exprs {
         order_by.push(parse_order_by_expr(&expr)?);
     }
 
