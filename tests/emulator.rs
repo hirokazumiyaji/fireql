@@ -985,6 +985,87 @@ async fn emulator_chained_join_on_prior_right_document_name(
 }
 
 #[tokio::test]
+async fn emulator_join_with_more_keys_than_one_in_chunk() -> Result<(), Box<dyn std::error::Error>>
+{
+    if should_skip() {
+        eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");
+        return Ok(());
+    }
+
+    let project_id = project_id();
+    let db = match open_db(&project_id).await {
+        Some(db) => db,
+        None => return Ok(()),
+    };
+    let fireql = match open_fireql(&project_id).await {
+        Some(fireql) => fireql,
+        None => return Ok(()),
+    };
+
+    let suffix = unique_suffix();
+    let users_col = format!("fireql_mjoin_users_{suffix}");
+    let orders_col = format!("fireql_mjoin_orders_{suffix}");
+
+    // 70 keys span three 30-value IN chunks on the right side.
+    let user_count = 70;
+    for i in 0..user_count {
+        let user_id = format!("u{i:02}");
+        create_test_doc(
+            &db,
+            &users_col,
+            &user_id,
+            &json!({"name": format!("user{i}")}),
+        )
+        .await?;
+        create_test_doc(
+            &db,
+            &orders_col,
+            &format!("o{i:02}"),
+            &json!({"user_id": user_id, "amount": i, "note": "x"}),
+        )
+        .await?;
+    }
+
+    let sql = format!(
+        "SELECT u.name, o.amount FROM {users_col} u \
+         INNER JOIN {orders_col} o ON u.__name__ = o.user_id"
+    );
+    match fireql.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), user_count);
+            let mut amounts: Vec<i64> = rows
+                .iter()
+                .map(|row| {
+                    assert_eq!(row.data.len(), 2, "unexpected fields: {:?}", row.data);
+                    match (row.data.get("u.name"), row.data.get("o.amount")) {
+                        (Some(FireqlValue::String(name)), Some(FireqlValue::Integer(amount))) => {
+                            assert_eq!(name, &format!("user{amount}"));
+                            *amount
+                        }
+                        other => panic!("expected u.name / o.amount, got {other:?}"),
+                    }
+                })
+                .collect();
+            amounts.sort_unstable();
+            assert_eq!(amounts, (0..user_count as i64).collect::<Vec<_>>());
+        }
+        _ => panic!("expected rows"),
+    }
+
+    let sql =
+        format!("SELECT * FROM {users_col} u INNER JOIN {orders_col} o ON u.__name__ = o.user_id");
+    match fireql.execute(&sql).await? {
+        FireqlOutput::Rows(rows) => {
+            assert_eq!(rows.len(), user_count);
+            assert!(rows.iter().all(|row| row.data.contains_key("o.note")));
+        }
+        _ => panic!("expected rows"),
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn emulator_or_independent_in_filters() -> Result<(), Box<dyn std::error::Error>> {
     if should_skip() {
         eprintln!("skip emulator test: FIRESTORE_EMULATOR_HOST is not set");

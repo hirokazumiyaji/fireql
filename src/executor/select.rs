@@ -11,6 +11,10 @@ use futures::{StreamExt, TryStreamExt};
 use gcloud_sdk::google::firestore::v1::Document;
 use std::collections::HashSet;
 
+/// Upper bound on concurrent IN-chunk queries per join step: enough to hide
+/// round-trip latency without flooding Firestore with requests.
+const RIGHT_FETCH_CONCURRENCY: usize = 8;
+
 pub(super) async fn stream_planned_select<'b>(
     db: &'b FirestoreDb,
     planned: PlannedSelect,
@@ -250,7 +254,7 @@ async fn execute_join_select(
     // 判定に使う。
     let mut joined_names: Vec<String> = Vec::with_capacity(joins.len());
 
-    for join in joins {
+    for (index, join) in joins.iter().enumerate() {
         let effective_left_field =
             effective_left_join_field(join, is_joined, left_alias, &joined_names)?;
 
@@ -259,12 +263,14 @@ async fn execute_join_select(
             return Ok(FireqlOutput::Rows(vec![]));
         }
 
-        let right_docs = fetch_right_docs(db, join, &keys).await?;
-
         let right_prefix = join
             .right_alias
             .as_deref()
             .unwrap_or(&join.collection.collection_id);
+
+        let return_fields =
+            right_return_fields(&stmt.projection, join, &joins[index + 1..], right_prefix);
+        let right_docs = fetch_right_docs(db, join, &keys, return_fields).await?;
 
         current_result = hash_join(
             &current_result,
@@ -288,15 +294,48 @@ async fn execute_join_select(
     Ok(FireqlOutput::Rows(current_result))
 }
 
+/// Right-side fields a join step must fetch: those an explicit projection can
+/// select from this table plus the keys this and later join steps read from
+/// it. `None` fetches whole documents (wildcard or aggregation projections).
+fn right_return_fields(
+    projection: &SelectProjection,
+    join: &JoinSpec,
+    later_joins: &[JoinSpec],
+    right_prefix: &str,
+) -> Option<Vec<String>> {
+    let SelectProjection::Fields(Projection::Fields(fields)) = projection else {
+        return None;
+    };
+    let qualifier = format!("{right_prefix}.");
+    let mut return_fields = vec![join.right_field.clone()];
+    return_fields.extend(fields.iter().filter_map(|field| {
+        if field.contains('.') {
+            field.strip_prefix(qualifier.as_str()).map(str::to_string)
+        } else {
+            Some(field.clone())
+        }
+    }));
+    return_fields.extend(
+        later_joins
+            .iter()
+            .filter(|later| later.left_alias.as_deref() == Some(right_prefix))
+            .map(|later| later.left_field.clone()),
+    );
+    return_fields.sort();
+    return_fields.dedup();
+    Some(return_fields)
+}
+
 /// Fetches the right-side documents matching any of `keys` for one join step,
-/// querying Firestore in `MAX_IN_VALUES`-sized IN chunks.
+/// querying Firestore in `MAX_IN_VALUES`-sized IN chunks, several at a time.
 async fn fetch_right_docs(
     db: &FirestoreDb,
     join: &JoinSpec,
     keys: &[crate::joiner::JoinKey],
+    return_fields: Option<Vec<String>>,
 ) -> Result<Vec<DocOutput>> {
     let chunks = chunk_keys(keys, MAX_IN_VALUES);
-    let mut right_docs = Vec::new();
+    let projection = return_fields.map(Projection::Fields);
 
     let doc_path = match &join.collection.parent_path {
         Some(pp) => format!(
@@ -312,7 +351,7 @@ async fn fetch_right_docs(
         ),
     };
 
-    for chunk in chunks {
+    let planned_chunks = chunks.into_iter().map(|chunk| {
         // `__name__` / document-key filters require a ReferenceValue on the
         // wire; a plain string literal is rejected by Firestore as
         // "__key__ filter value must be a Key".
@@ -339,25 +378,28 @@ async fn fetch_right_docs(
             negated: false,
         };
 
-        let right_planned = plan_select(
+        plan_select(
             &join.collection,
             Some(&in_filter),
             &[],
             None,
-            None,
+            projection.as_ref(),
             Some(db.get_documents_path().as_str()),
-        )?;
+        )
+    });
 
-        let chunk_docs: Vec<DocOutput> = stream_planned_select(db, right_planned)
-            .await?
-            .map_err(FireqlError::from)
-            .and_then(|doc| async move { doc_to_output(doc) })
-            .try_collect()
-            .await?;
-        right_docs.extend(chunk_docs);
-    }
-
-    Ok(right_docs)
+    futures::stream::iter(planned_chunks)
+        .map(|planned| async move {
+            stream_planned_select(db, planned?)
+                .await?
+                .map_err(FireqlError::from)
+                .and_then(|doc| async move { doc_to_output(doc) })
+                .try_collect::<Vec<DocOutput>>()
+                .await
+        })
+        .buffered(RIGHT_FETCH_CONCURRENCY)
+        .try_concat()
+        .await
 }
 
 /// Narrows joined rows to the explicitly projected fields. A requested field
@@ -503,5 +545,39 @@ mod tests {
         retain_projected_fields(&mut rows, &SelectProjection::Fields(Projection::All));
 
         assert_eq!(rows[0].data.len(), 2);
+    }
+
+    #[test]
+    fn right_return_fields_keeps_projected_and_join_key_fields() {
+        let join = join_spec("__name__", "user_id", Some("u"));
+        let mut later = join_spec("product_id", "__name__", Some("o"));
+        later.right_alias = Some("p".to_string());
+        let projection = SelectProjection::Fields(Projection::Fields(vec![
+            "u.name".to_string(),
+            "o.amount".to_string(),
+            "note".to_string(),
+        ]));
+
+        let fields = right_return_fields(&projection, &join, &[later], "o");
+
+        assert_eq!(
+            fields,
+            Some(vec![
+                "amount".to_string(),
+                "note".to_string(),
+                "product_id".to_string(),
+                "user_id".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn right_return_fields_fetches_whole_documents_for_wildcard() {
+        let join = join_spec("__name__", "user_id", Some("u"));
+
+        let fields =
+            right_return_fields(&SelectProjection::Fields(Projection::All), &join, &[], "o");
+
+        assert_eq!(fields, None);
     }
 }
