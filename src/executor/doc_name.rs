@@ -2,58 +2,59 @@ use crate::error::{FireqlError, Result};
 use crate::output::DocOutput;
 use crate::value::FireqlValue;
 
-pub(super) struct DocNameParts {
-    pub(super) id: String,
-    pub(super) path: String,
-    pub(super) collection: String,
-    parent_full: Option<String>,
+pub(super) struct DocNameParts<'a> {
+    pub(super) id: &'a str,
+    pub(super) path: &'a str,
 }
 
-impl DocNameParts {
-    pub(super) fn parent_path<'a>(&'a self, default: &'a str) -> &'a str {
-        self.parent_full.as_deref().unwrap_or(default)
+pub(super) fn parse_doc_name(name: &str) -> Result<DocNameParts<'_>> {
+    let invalid = || FireqlError::InvalidDocName(name.to_string());
+
+    let (_, path) = name.split_once("/documents/").ok_or_else(invalid)?;
+
+    let segments = path.split('/').count();
+    if segments < 2 || segments % 2 != 0 {
+        return Err(invalid());
     }
-}
+    let (_, id) = path.rsplit_once('/').ok_or_else(invalid)?;
 
-pub(super) fn parse_doc_name(name: &str) -> Result<DocNameParts> {
-    if name.is_empty() {
-        return Err(FireqlError::InvalidDocName(name.to_string()));
-    }
-
-    let (prefix, relative) = name
-        .split_once("/documents/")
-        .ok_or_else(|| FireqlError::InvalidDocName(name.to_string()))?;
-
-    let segments = relative.split('/').collect::<Vec<_>>();
-    if segments.len() < 2 || segments.len() % 2 != 0 {
-        return Err(FireqlError::InvalidDocName(name.to_string()));
-    }
-
-    let id = segments.last().unwrap().to_string();
-    let collection = segments.get(segments.len() - 2).unwrap().to_string();
-
-    let parent_full = if segments.len() == 2 {
-        None
-    } else {
-        let parent_rel = segments[..segments.len() - 2].join("/");
-        Some(format!("{prefix}/documents/{parent_rel}"))
-    };
-
-    Ok(DocNameParts {
-        id,
-        path: relative.to_string(),
-        collection,
-        parent_full,
-    })
+    Ok(DocNameParts { id, path })
 }
 
 pub(super) fn doc_to_output(doc: gcloud_sdk::google::firestore::v1::Document) -> Result<DocOutput> {
     let parts = parse_doc_name(&doc.name)?;
-    let data = FireqlValue::from_document_fields(doc.fields);
 
     Ok(DocOutput {
-        id: parts.id,
-        path: parts.path,
-        data,
+        id: parts.id.to_string(),
+        path: parts.path.to_string(),
+        data: FireqlValue::from_document_fields(doc.fields),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_doc_name_returns_id_and_relative_path() {
+        let parts =
+            parse_doc_name("projects/p/databases/(default)/documents/users/u1/orders/o1").unwrap();
+        assert_eq!(parts.id, "o1");
+        assert_eq!(parts.path, "users/u1/orders/o1");
+    }
+
+    #[test]
+    fn parse_doc_name_rejects_non_document_names() {
+        for name in [
+            "",
+            "users/u1",
+            "projects/p/databases/(default)/documents/users",
+            "projects/p/databases/(default)/documents/users/u1/orders",
+        ] {
+            assert!(matches!(
+                parse_doc_name(name),
+                Err(FireqlError::InvalidDocName(_))
+            ));
+        }
+    }
 }
