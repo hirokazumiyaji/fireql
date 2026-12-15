@@ -8,10 +8,7 @@ fn parse_select_with_filter_order_limit() {
             assert_eq!(select.collection.collection_id, "users");
             assert!(select.collection.parent_path.is_none());
             assert!(!select.collection.is_group);
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(select.projection, SelectProjection::All));
             assert!(select.filter.is_some());
             assert_eq!(select.order_by.len(), 1);
             assert_eq!(select.limit, Some(10));
@@ -29,10 +26,7 @@ fn parse_collection_group_select() {
             assert_eq!(select.collection.collection_id, "profiles");
             assert!(select.collection.parent_path.is_none());
             assert!(select.collection.is_group);
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::Fields(_))
-            ));
+            assert!(matches!(select.projection, SelectProjection::Fields(_)));
         }
         _ => panic!("expected select"),
     }
@@ -56,6 +50,75 @@ fn parse_update_with_order_by_and_limit() {
             assert_eq!(update.limit, Some(5));
         }
         _ => panic!("expected update"),
+    }
+}
+
+fn parse_select_limit(limit: &str) -> Result<Option<u32>> {
+    match parse_sql(&format!("SELECT * FROM users LIMIT {limit}"))? {
+        StatementAst::Select(select) => Ok(select.limit),
+        _ => panic!("expected select"),
+    }
+}
+
+#[test]
+fn limit_accepts_values_within_i32_range() {
+    assert_eq!(parse_select_limit("0").unwrap(), Some(0));
+    assert_eq!(parse_select_limit("2147483647").unwrap(), Some(2147483647));
+}
+
+#[test]
+fn limit_rejects_values_outside_i32_range_or_non_integers() {
+    for limit in ["2147483648", "4294967295", "-1", "1.5", "'10'"] {
+        let err = parse_select_limit(limit).unwrap_err();
+        assert!(
+            matches!(err, FireqlError::Unsupported(_)),
+            "unexpected result for LIMIT {limit}: {err}"
+        );
+    }
+}
+
+fn parse_update_value(literal: &str) -> Result<SqlValue> {
+    match parse_sql(&format!("UPDATE users SET n = {literal} WHERE id = 'a'"))? {
+        StatementAst::Update(mut update) => Ok(update.assignments.remove(0).1),
+        _ => panic!("expected update"),
+    }
+}
+
+#[test]
+fn integer_literals_at_i64_bounds_are_parsed_as_integers() {
+    assert_eq!(
+        parse_update_value("9223372036854775807").unwrap(),
+        SqlValue::Literal(JsonValue::from(i64::MAX))
+    );
+    assert_eq!(
+        parse_update_value("-9223372036854775808").unwrap(),
+        SqlValue::Literal(JsonValue::from(i64::MIN))
+    );
+}
+
+#[test]
+fn integer_literals_beyond_i64_are_rejected() {
+    for literal in ["9223372036854775808", "-9223372036854775809"] {
+        let err = parse_update_value(literal).unwrap_err();
+        assert!(
+            matches!(err, FireqlError::Unsupported(_)),
+            "unexpected result for {literal}: {err}"
+        );
+    }
+}
+
+#[test]
+fn float_literals_are_parsed_as_floats() {
+    for (literal, expected) in [
+        ("1.5", 1.5),
+        ("-2.5", -2.5),
+        ("1e3", 1000.0),
+        ("2.5E-1", 0.25),
+    ] {
+        assert_eq!(
+            parse_update_value(literal).unwrap(),
+            SqlValue::Literal(JsonValue::from(expected))
+        );
     }
 }
 
@@ -164,10 +227,7 @@ fn parse_insert_select_auto_id_copy() {
             assert_eq!(insert.collection.collection_id, "archived_users");
             assert!(insert.columns.is_none());
             assert_eq!(insert.source.collection.collection_id, "users");
-            assert!(matches!(
-                insert.source.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(insert.source.projection, SelectProjection::All));
             assert!(insert.source.filter.is_some());
         }
         other => panic!("expected insert select, got {other:?}"),
@@ -216,7 +276,7 @@ fn parse_insert_select_with_id_preservation_columns() {
             );
             assert!(matches!(
                 insert.source.projection,
-                SelectProjection::Fields(Projection::Fields(_))
+                SelectProjection::Fields(_)
             ));
         }
         other => panic!("expected insert select, got {other:?}"),
@@ -428,7 +488,7 @@ fn parse_count_aggregate() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Count));
+                assert!(matches!(aggs[0].func, Aggregation::Count));
                 assert_eq!(aggs[0].alias, "count");
             }
             _ => panic!("expected aggregation"),
@@ -444,9 +504,8 @@ fn parse_count_field_is_count_star() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Count));
+                assert!(matches!(aggs[0].func, Aggregation::Count));
                 assert_eq!(aggs[0].alias, "count");
-                assert!(aggs[0].field.is_none());
             }
             _ => panic!("expected aggregation"),
         },
@@ -461,7 +520,7 @@ fn parse_sum_aggregate_with_alias() {
         StatementAst::Select(select) => match select.projection {
             SelectProjection::Aggregations(aggs) => {
                 assert_eq!(aggs.len(), 1);
-                assert!(matches!(aggs[0].func, AggregationFunc::Sum));
+                assert_eq!(aggs[0].func, Aggregation::Sum("score".to_string()));
                 assert_eq!(aggs[0].alias, "total");
             }
             _ => panic!("expected aggregation"),
@@ -556,7 +615,7 @@ fn parse_inner_join() {
     match stmt {
         StatementAst::Select(select) => {
             assert_eq!(select.collection.collection_id, "users");
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join.len(), 1);
             assert_eq!(join[0].collection.collection_id, "orders");
             assert!(matches!(join[0].join_type, JoinType::Inner));
@@ -573,7 +632,7 @@ fn parse_left_join() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert!(matches!(join[0].join_type, JoinType::Left));
         }
         _ => panic!("expected select"),
@@ -587,7 +646,7 @@ fn parse_join_with_alias() {
     match stmt {
         StatementAst::Select(select) => {
             assert_eq!(select.alias.as_deref(), Some("u"));
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join[0].left_alias.as_deref(), Some("u"));
             assert_eq!(join[0].right_alias.as_deref(), Some("o"));
         }
@@ -603,7 +662,7 @@ fn parse_chained_join_reverses_right_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `i.order_id = o.__name__` は右側テーブル (i) が
             // 左辺にあるため、`o.__name__ = i.order_id` として解釈される。
@@ -625,7 +684,7 @@ fn parse_chained_join_keeps_preceding_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             assert_eq!(join[1].collection.collection_id, "items");
             assert_eq!(join[1].left_field, "__name__");
@@ -645,7 +704,7 @@ fn parse_chained_join_without_alias_reverses_right_table_on_left_side_of_on() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `items.order_id = orders.id` は右側テーブル
             // (items) が左辺にあるため、`orders.id = items.order_id` として
@@ -668,7 +727,7 @@ fn parse_chained_join_second_on_referencing_leading_table_is_reversed() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have joins");
+            let join = &select.joins;
             assert_eq!(join.len(), 2);
             // 2 つ目の JOIN: `i.item_ref = u.dept_id` は右側テーブル (i) が
             // 左辺にあるため、`u.dept_id = i.item_ref` として解釈される。
@@ -710,7 +769,7 @@ fn parse_join_with_qualified_fields() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => match &select.projection {
-            SelectProjection::Fields(Projection::Fields(fields)) => {
+            SelectProjection::Fields(fields) => {
                 assert_eq!(fields, &["u.name", "o.amount"]);
             }
             _ => panic!("expected fields projection"),
@@ -725,7 +784,7 @@ fn parse_join_with_where() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            assert!(select.joins.is_some());
+            assert!(!select.joins.is_empty());
             assert!(select.filter.is_some());
         }
         _ => panic!("expected select"),
@@ -786,7 +845,7 @@ fn parse_left_outer_join() {
     let stmt = parse_sql(sql).unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert!(matches!(join[0].join_type, JoinType::Left));
         }
         _ => panic!("expected select"),
@@ -800,7 +859,7 @@ fn parse_join_without_alias() {
     match stmt {
         StatementAst::Select(select) => {
             assert!(select.alias.is_none());
-            let join = select.joins.as_ref().expect("should have join");
+            let join = &select.joins;
             assert_eq!(join[0].left_alias.as_deref(), Some("users"));
             assert_eq!(join[0].right_alias.as_deref(), Some("orders"));
         }
@@ -822,10 +881,7 @@ fn select_wildcard_with_fields_is_all() {
     let stmt = parse_sql("SELECT *, name FROM users").unwrap();
     match stmt {
         StatementAst::Select(select) => {
-            assert!(matches!(
-                select.projection,
-                SelectProjection::Fields(Projection::All)
-            ));
+            assert!(matches!(select.projection, SelectProjection::All));
         }
         _ => panic!("expected select"),
     }

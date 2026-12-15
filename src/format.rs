@@ -102,11 +102,7 @@ fn build_row_data(
     field_names: Vec<String>,
     escape_formulas: bool,
 ) -> (Vec<String>, Vec<Vec<String>>) {
-    // Headers are fireql-generated (`id`, `path`, `data.{field}`); the prefix
-    // keeps them outside CSV formula-injection rules, unlike document values.
-    let mut header = vec!["id".to_string(), "path".to_string()];
-    header.extend(field_names.iter().map(|f| format!("data.{f}")));
-
+    let header = csv_header(&field_names);
     let data_rows: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row_record(row, &field_names, escape_formulas))
@@ -852,6 +848,30 @@ mod tests {
             recorder.flushes >= 3,
             "expected at least one flush per element, got {}",
             recorder.flushes
+        );
+    }
+
+    struct ClosedPipe;
+
+    impl std::io::Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn csv_write_to_closed_pipe_surfaces_io_error() {
+        let FireqlOutput::Rows(rows) = sample_rows() else {
+            unreachable!()
+        };
+        let err = write_csv_rows(rows, ClosedPipe).unwrap_err();
+        assert!(
+            matches!(&err, FireqlError::Io(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "{err:?}"
         );
     }
 }

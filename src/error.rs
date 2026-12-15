@@ -36,7 +36,20 @@ pub enum FireqlError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Format error: {0}")]
-    Format(#[from] csv::Error),
+    Format(csv::Error),
+}
+
+impl From<csv::Error> for FireqlError {
+    fn from(err: csv::Error) -> Self {
+        // Keep the io::Error so the CLI can recognize a closed pipe.
+        if !err.is_io_error() {
+            return Self::Format(err);
+        }
+        let csv::ErrorKind::Io(io) = err.into_kind() else {
+            unreachable!("is_io_error guarantees an Io kind")
+        };
+        Self::Io(io)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, FireqlError>;
