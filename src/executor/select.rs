@@ -112,6 +112,7 @@ pub(super) async fn execute_select(
                 .into_iter()
                 .next()
                 .map(|doc| FireqlValue::from_document_fields(doc.fields))
+                .transpose()?
                 .unwrap_or_default();
             Ok(FireqlOutput::Aggregation(data))
         }

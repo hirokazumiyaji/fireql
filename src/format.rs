@@ -2,7 +2,8 @@ use crate::error::Result;
 use crate::output::{DocOutput, FireqlOutput};
 use crate::value::FireqlValue;
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use unicode_general_category::{get_general_category, GeneralCategory};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
@@ -38,11 +39,11 @@ fn collect_field_names(rows: &[DocOutput]) -> Vec<String> {
     names.into_iter().collect()
 }
 
-fn aggregation_row(map: &HashMap<String, FireqlValue>) -> (Vec<&String>, Vec<String>) {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort();
-    let values = keys.iter().map(|k| map[*k].to_plain_string()).collect();
-    (keys, values)
+fn aggregation_row(map: &BTreeMap<String, FireqlValue>) -> (Vec<&String>, Vec<String>) {
+    (
+        map.keys().collect(),
+        map.values().map(FireqlValue::to_plain_string).collect(),
+    )
 }
 
 /// Spreadsheet apps execute cells starting with '=', '+', '-', '@', TAB or CR
@@ -254,13 +255,20 @@ fn indent_pretty_element(json: &str) -> String {
 }
 
 /// Firestore strings may embed ANSI/OSC escape sequences that rewrite the
-/// operator's terminal when rendered. Table output is display-only, so drop
-/// control characters (keeping newline and tab, which comfy-table renders
-/// safely) before drawing. JSON already escapes them and CSV must stay
-/// byte-faithful for machine consumers.
+/// operator's terminal when rendered, or bidi overrides (e.g. U+202E) that
+/// make displayed text differ from its content. Table output is display-only,
+/// so drop control (Cc) and format (Cf) characters, keeping newline and tab,
+/// which comfy-table renders safely, before drawing. JSON already escapes
+/// them and CSV must stay byte-faithful for machine consumers.
 fn strip_control_chars(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|&c| {
+            matches!(c, '\n' | '\t')
+                || !matches!(
+                    get_general_category(c),
+                    GeneralCategory::Control | GeneralCategory::Format
+                )
+        })
         .collect()
 }
 
@@ -314,10 +322,10 @@ mod tests {
     use super::*;
     use crate::error::FireqlError;
     use crate::value::FireqlValue;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     fn sample_rows() -> FireqlOutput {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("name".to_string(), FireqlValue::String("Alice".to_string()));
         data.insert("age".to_string(), FireqlValue::Integer(30));
         FireqlOutput::Rows(vec![DocOutput {
@@ -332,7 +340,7 @@ mod tests {
     }
 
     fn sample_aggregation() -> FireqlOutput {
-        let mut map = HashMap::new();
+        let mut map = BTreeMap::new();
         map.insert("count".to_string(), FireqlValue::Integer(42));
         FireqlOutput::Aggregation(map)
     }
@@ -425,7 +433,7 @@ mod tests {
 
     #[test]
     fn csv_null_value() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("field".to_string(), FireqlValue::Null);
         let output = FireqlOutput::Rows(vec![DocOutput {
             id: "d1".to_string(),
@@ -440,7 +448,7 @@ mod tests {
 
     #[test]
     fn csv_value_with_comma() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "desc".to_string(),
             FireqlValue::String("hello, world".to_string()),
@@ -457,7 +465,7 @@ mod tests {
 
     #[test]
     fn csv_empty_aggregation() {
-        let output = FireqlOutput::Aggregation(HashMap::new());
+        let output = FireqlOutput::Aggregation(BTreeMap::new());
         let result = Format::Csv.format(&output, false).unwrap();
         assert_eq!(result.trim(), "");
     }
@@ -501,17 +509,17 @@ mod tests {
 
     #[test]
     fn table_empty_aggregation() {
-        let output = FireqlOutput::Aggregation(HashMap::new());
+        let output = FireqlOutput::Aggregation(BTreeMap::new());
         let result = Format::Table.format(&output, false).unwrap();
         assert_eq!(result.trim(), "");
     }
 
     fn multi_rows_heterogeneous() -> FireqlOutput {
-        let mut data1 = HashMap::new();
+        let mut data1 = BTreeMap::new();
         data1.insert("name".to_string(), FireqlValue::String("Alice".to_string()));
         data1.insert("age".to_string(), FireqlValue::Integer(30));
 
-        let mut data2 = HashMap::new();
+        let mut data2 = BTreeMap::new();
         data2.insert("name".to_string(), FireqlValue::String("Bob".to_string()));
         data2.insert(
             "email".to_string(),
@@ -587,7 +595,7 @@ mod tests {
 
     #[test]
     fn csv_geopoint_embedded_json() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "location".to_string(),
             FireqlValue::GeoPoint {
@@ -611,7 +619,7 @@ mod tests {
 
     #[test]
     fn csv_array_embedded_json() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "tags".to_string(),
             FireqlValue::Array(vec![
@@ -648,7 +656,7 @@ mod tests {
 
     #[test]
     fn csv_string_formula_cell_is_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("=HYPERLINK(\"http://evil\")".to_string()),
@@ -666,7 +674,7 @@ mod tests {
 
     #[test]
     fn csv_negative_integer_is_not_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert("delta".to_string(), FireqlValue::Integer(-5));
         let output = FireqlOutput::Rows(vec![DocOutput {
             id: "d1".to_string(),
@@ -680,7 +688,7 @@ mod tests {
 
     #[test]
     fn table_formula_cell_is_not_escaped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("=SUM(A1)".to_string()),
@@ -697,7 +705,7 @@ mod tests {
 
     #[test]
     fn table_control_chars_are_stripped() {
-        let mut data = HashMap::new();
+        let mut data = BTreeMap::new();
         data.insert(
             "note".to_string(),
             FireqlValue::String("\u{1b}]8;;http://evil\u{7}click me".to_string()),
@@ -713,10 +721,27 @@ mod tests {
         assert!(result.contains("click me"));
     }
 
+    #[test]
+    fn table_format_chars_are_stripped() {
+        let data = BTreeMap::from([(
+            "note".to_string(),
+            FireqlValue::String("invoice\u{202e}fdp.exe\u{200b}".to_string()),
+        )]);
+        let output = FireqlOutput::Rows(vec![DocOutput {
+            id: "d1".to_string(),
+            path: "c/d1".to_string(),
+            data,
+        }]);
+        let result = Format::Table.format(&output, false).unwrap();
+        assert!(!result.contains('\u{202e}'));
+        assert!(!result.contains('\u{200b}'));
+        assert!(result.contains("invoicefdp.exe"));
+    }
+
     fn streaming_rows(count: usize) -> Vec<DocOutput> {
         (0..count)
             .map(|i| {
-                let mut data = HashMap::new();
+                let mut data = BTreeMap::new();
                 data.insert("name".to_string(), FireqlValue::String(format!("n{i}")));
                 data.insert("age".to_string(), FireqlValue::Integer(i as i64));
                 DocOutput {
