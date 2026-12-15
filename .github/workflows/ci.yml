@@ -40,4 +40,15 @@ jobs:
           FIRESTORE_EMULATOR_HOST: localhost:8080
           FIRESTORE_PROJECT_ID: fireql-emulator
           GOOGLE_CLOUD_PROJECT: fireql-emulator
-        run: cargo test --all
+        run: cargo test --all --all-features
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.91"
+      - uses: Swatinem/rust-cache@v2
+      - name: Check on MSRV
+        run: cargo check --locked --all-targets --all-features

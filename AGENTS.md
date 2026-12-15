@@ -13,7 +13,7 @@ Integration tests live in `tests/`; reusable emulator data lives in `fixtures/em
 - `cargo run --bin fireql -- --help`: inspect local CLI options.
 - `cargo fmt --all -- --check`: verify formatting; use `cargo fmt --all` to apply it.
 - `cargo clippy --all-targets --all-features -- -D warnings`: run CI lint checks.
-- `cargo test --all`: run the full test suite.
+- `cargo test --all --all-features`: run the full test suite (the `emulator-seed` feature enables the seed binary and its test).
 
 ## Coding Style & Naming Conventions
 
@@ -27,7 +27,7 @@ Emulator tests skip when `FIRESTORE_EMULATOR_HOST` is unset. Start the emulator 
 
 ```sh
 FIRESTORE_EMULATOR_HOST=localhost:8080 FIRESTORE_PROJECT_ID=fireql-emulator \
-  GOOGLE_CLOUD_PROJECT=fireql-emulator cargo test --all
+  GOOGLE_CLOUD_PROJECT=fireql-emulator cargo test --all --all-features
 ```
 
 CI runs formatting, Clippy, and emulator-backed tests. No numeric coverage threshold is configured.
