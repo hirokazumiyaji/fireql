@@ -3,8 +3,9 @@ use crate::error::{FireqlError, Result};
 use crate::joiner::{chunk_keys, extract_join_keys, hash_join, JoinParams};
 use crate::output::{DocOutput, FireqlOutput};
 use crate::planner::{plan_aggregation, plan_select, PlannedSelect, MAX_IN_VALUES};
-use crate::sql::{FilterExpr, JoinSpec, Projection, SelectProjection, SqlValue};
+use crate::sql::{Aggregation, FilterExpr, JoinSpec, SelectProjection, SqlValue};
 use crate::value::FireqlValue;
+use firestore::select_builder::{FirestoreSelectDocBuilder, FirestoreSelectInitialBuilder};
 use firestore::FirestoreDb;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
@@ -16,19 +17,10 @@ pub(super) async fn stream_planned_select<'b>(
     planned: PlannedSelect,
 ) -> Result<BoxStream<'b, firestore::FirestoreResult<Document>>> {
     let mut q = db.fluent().select();
-    if let Some(fields) = planned.return_only_fields {
+    if let Some(fields) = &planned.return_only_fields {
         q = q.fields(fields);
     }
-    let mut q = q.from(planned.collection_id);
-    if let Some(parent) = planned.parent {
-        q = q.parent(parent);
-    }
-    if planned.all_descendants {
-        q = q.all_descendants();
-    }
-    if let Some(filter) = planned.filter {
-        q = q.filter(move |_| Some(filter.clone()));
-    }
+    let mut q = scoped_query(q, &planned);
     if !planned.order_by.is_empty() {
         q = q.order(|o| o.fields(planned.order_by.clone()));
     }
@@ -38,6 +30,25 @@ pub(super) async fn stream_planned_select<'b>(
     Ok(q.stream_query_with_errors().await?)
 }
 
+/// Applies the collection scope and WHERE filter shared by document and
+/// aggregation queries.
+fn scoped_query<'a>(
+    q: FirestoreSelectInitialBuilder<'a, FirestoreDb>,
+    planned: &PlannedSelect,
+) -> FirestoreSelectDocBuilder<'a, FirestoreDb> {
+    let mut q = q.from(planned.collection_id.clone());
+    if let Some(parent) = &planned.parent {
+        q = q.parent(parent);
+    }
+    if planned.all_descendants {
+        q = q.all_descendants();
+    }
+    if let Some(filter) = planned.filter.clone() {
+        q = q.filter(move |_| Some(filter.clone()));
+    }
+    q
+}
+
 /// Streams a plain SELECT (fields projection, no JOIN) as `DocOutput`s as
 /// documents arrive from Firestore (#55). The stream borrows only `db`, so
 /// callers may consume it while the parsed statement is dropped.
@@ -45,20 +56,16 @@ pub(super) async fn stream_select_rows<'a>(
     db: &'a FirestoreDb,
     stmt: &crate::sql::SelectStatement,
 ) -> Result<BoxStream<'a, Result<DocOutput>>> {
-    let projection = match &stmt.projection {
-        SelectProjection::Fields(projection) => projection,
-        SelectProjection::Aggregations(_) => {
-            return Err(FireqlError::Unsupported(
-                "aggregation results cannot be streamed as rows".to_string(),
-            ))
-        }
+    let return_only_fields = match &stmt.projection {
+        SelectProjection::Fields(fields) => Some(fields.as_slice()),
+        _ => None,
     };
     let planned = plan_select(
         &stmt.collection,
         stmt.filter.as_ref(),
         &stmt.order_by,
         stmt.limit,
-        Some(projection),
+        return_only_fields,
         Some(db.get_documents_path().as_str()),
     )?;
 
@@ -73,15 +80,12 @@ pub(super) async fn execute_select(
     db: &FirestoreDb,
     stmt: crate::sql::SelectStatement,
 ) -> Result<FireqlOutput> {
-    if let Some(ref joins) = stmt.joins {
-        return execute_join_select(db, &stmt, joins).await;
+    if !stmt.joins.is_empty() {
+        return execute_join_select(db, &stmt).await;
     }
 
     match &stmt.projection {
-        SelectProjection::Fields(_) => {
-            // Stream document bodies so callers that later write row-by-row
-            // (JSON) do not force an intermediate all-at-once Firestore fetch
-            // API; CSV/Table still buffer via FireqlOutput::Rows today (#28).
+        SelectProjection::All | SelectProjection::Fields(_) => {
             let rows: Vec<DocOutput> = stream_select_rows(db, &stmt).await?.try_collect().await?;
             Ok(FireqlOutput::Rows(rows))
         }
@@ -94,28 +98,12 @@ pub(super) async fn execute_select(
                 aggregations,
                 Some(db.get_documents_path().as_str()),
             )?;
-            let mut q = db.fluent().select().from(planned.select.collection_id);
-            if let Some(parent) = planned.select.parent {
-                q = q.parent(parent);
-            }
-            if planned.select.all_descendants {
-                q = q.all_descendants();
-            }
-            if let Some(filter) = planned.select.filter {
-                q = q.filter(move |_| Some(filter.clone()));
-            }
-            let docs = q
+            let docs = scoped_query(db.fluent().select(), &planned.select)
                 .aggregate(|agg| {
-                    agg.fields(planned.aggregations.iter().map(|a| match a.func {
-                        crate::sql::AggregationFunc::Count => agg.field(&a.alias).count(),
-                        crate::sql::AggregationFunc::Sum => {
-                            let field = a.field.as_deref().unwrap_or_default();
-                            agg.field(&a.alias).sum(field)
-                        }
-                        crate::sql::AggregationFunc::Avg => {
-                            let field = a.field.as_deref().unwrap_or_default();
-                            agg.field(&a.alias).avg(field)
-                        }
+                    agg.fields(planned.aggregations.iter().map(|a| match &a.func {
+                        Aggregation::Count => agg.field(&a.alias).count(),
+                        Aggregation::Sum(field) => agg.field(&a.alias).sum(field),
+                        Aggregation::Avg(field) => agg.field(&a.alias).avg(field),
                     }))
                 })
                 .query()
@@ -218,7 +206,6 @@ fn effective_left_join_field(
 async fn execute_join_select(
     db: &FirestoreDb,
     stmt: &crate::sql::SelectStatement,
-    joins: &[JoinSpec],
 ) -> Result<FireqlOutput> {
     let left_alias = stmt
         .alias
@@ -248,9 +235,9 @@ async fn execute_join_select(
     // これまでに結合した右側テーブルの別名 (別名がなければコレクション名)。
     // 後続の JOIN の ON 句が先行する右側テーブルの `__name__` を参照できるかの
     // 判定に使う。
-    let mut joined_names: Vec<String> = Vec::with_capacity(joins.len());
+    let mut joined_names: Vec<String> = Vec::with_capacity(stmt.joins.len());
 
-    for join in joins {
+    for join in &stmt.joins {
         let effective_left_field =
             effective_left_join_field(join, is_joined, left_alias, &joined_names)?;
 
@@ -365,7 +352,7 @@ async fn fetch_right_docs(
 /// prefixed key, so `SELECT name` keeps both `name` and `u.name`. A no-op for
 /// wildcard projections.
 fn retain_projected_fields(rows: &mut [DocOutput], projection: &SelectProjection) {
-    let SelectProjection::Fields(Projection::Fields(fields)) = projection else {
+    let SelectProjection::Fields(fields) = projection else {
         return;
     };
 
@@ -485,7 +472,7 @@ mod tests {
 
         retain_projected_fields(
             &mut rows,
-            &SelectProjection::Fields(Projection::Fields(vec!["name".to_string()])),
+            &SelectProjection::Fields(vec!["name".to_string()]),
         );
 
         let mut keys: Vec<_> = rows[0].data.keys().map(String::as_str).collect();
@@ -500,7 +487,7 @@ mod tests {
             ("b", FireqlValue::Integer(2)),
         ])];
 
-        retain_projected_fields(&mut rows, &SelectProjection::Fields(Projection::All));
+        retain_projected_fields(&mut rows, &SelectProjection::All);
 
         assert_eq!(rows[0].data.len(), 2);
     }
