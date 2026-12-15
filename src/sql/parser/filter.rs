@@ -292,15 +292,21 @@ fn parse_value(value: &Value) -> Result<JsonValue> {
 }
 
 pub(in crate::sql) fn parse_numeric(input: &str) -> Result<JsonValue> {
-    if let Ok(int) = input.parse::<i64>() {
-        Ok(JsonValue::Number(int.into()))
-    } else if let Ok(float) = input.parse::<f64>() {
+    if input.contains(['.', 'e', 'E']) {
+        let float = input
+            .parse::<f64>()
+            .map_err(|_| FireqlError::Unsupported(format!("Invalid float literal: {input}")))?;
         serde_json::Number::from_f64(float)
             .map(JsonValue::Number)
-            .ok_or_else(|| FireqlError::Unsupported("Invalid float literal".to_string()))
+            .ok_or_else(|| FireqlError::Unsupported(format!("Invalid float literal: {input}")))
     } else {
-        Err(FireqlError::Unsupported(
-            "Numeric literal must be int or float".to_string(),
-        ))
+        input
+            .parse::<i64>()
+            .map(|int| JsonValue::Number(int.into()))
+            .map_err(|_| {
+                FireqlError::Unsupported(format!(
+                    "Integer literal must fit in a signed 64-bit integer: {input}"
+                ))
+            })
     }
 }
