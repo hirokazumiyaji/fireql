@@ -48,6 +48,7 @@ cat query.sql | fireql --project-id my-project
 ```
 
 `--batch-parallelism` で INSERT SELECT/UPDATE/DELETE のバッチ実行を並列化できます。
+`UPDATE` はドキュメントを再作成しません。一致後、書き込み前に削除されたドキュメントは失敗として数えられます。
 
 ```bash
 fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" --batch-parallelism 4
@@ -56,7 +57,7 @@ fireql --project-id my-project --sql "DELETE FROM users WHERE disabled = true" -
 ### 認証
 
 - ADC（`gcloud auth application-default login` など）
-- サービスアカウント JSON（`--credentials /path/to/key.json`）
+- 認証情報の JSON ファイル（`--credentials /path/to/credentials.json`）: `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` に対応
 
 ## ライブラリ
 
@@ -92,7 +93,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 
 CLI では `--format json|csv|table` で出力形式を選択できます。
 
-> CSV 出力では、`=` `+` `-` `@` などで始まる文字列セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
+> CSV 出力では、`=` `+` `-` `@`・TAB・CR で始まる文字列セルと参照セルに `'` を前置してスプレッドシートでの数式実行(CSV injection)を防ぎます。
 
 すべての値は `_firestore_type` タグ付きで JSON 出力されます。プリミティブ型（null, bool, int, double, string）も同様です。
 
