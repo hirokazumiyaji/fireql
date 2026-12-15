@@ -3,6 +3,7 @@ use gcloud_sdk::google::firestore::v1::value::ValueType;
 use gcloud_sdk::google::firestore::v1::Value;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// A Firestore field value.
@@ -97,24 +98,26 @@ impl FireqlValue {
     /// RFC 3339, references become database-relative document paths, and geo
     /// points, arrays and maps are rendered as JSON.
     #[must_use]
-    pub fn to_plain_string(&self) -> String {
+    pub fn to_plain_string(&self) -> Cow<'_, str> {
         match self {
-            Self::Null => String::new(),
-            Self::Boolean(b) => b.to_string(),
-            Self::Integer(i) => i.to_string(),
-            Self::Double(d) if !d.is_finite() => non_finite_name(*d).to_string(),
-            Self::Double(d) => d.to_string(),
-            Self::String(s) => s.clone(),
+            Self::Null => Cow::Borrowed(""),
+            Self::Boolean(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
+            Self::Integer(i) => Cow::Owned(i.to_string()),
+            Self::Double(d) if !d.is_finite() => Cow::Borrowed(non_finite_name(*d)),
+            Self::Double(d) => Cow::Owned(d.to_string()),
+            Self::String(s) => Cow::Borrowed(s),
             Self::Bytes(b) => {
                 use base64::Engine;
-                base64::engine::general_purpose::STANDARD.encode(b)
+                Cow::Owned(base64::engine::general_purpose::STANDARD.encode(b))
             }
-            Self::Timestamp(dt) => dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-            Self::Reference(r) => to_relative_path(r).to_string(),
-            Self::GeoPoint { .. } | Self::Array(_) | Self::Map(_) => {
+            Self::Timestamp(dt) => {
+                Cow::Owned(dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+            }
+            Self::Reference(r) => Cow::Borrowed(to_relative_path(r)),
+            Self::GeoPoint { .. } | Self::Array(_) | Self::Map(_) => Cow::Owned(
                 serde_json::to_string(&plain_json_value(self))
-                    .expect("structured value serialization cannot fail")
-            }
+                    .expect("structured value serialization cannot fail"),
+            ),
         }
     }
 }

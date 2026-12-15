@@ -12,7 +12,6 @@ use firestore::FirestoreDb;
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
 use gcloud_sdk::google::firestore::v1::Document;
-use std::collections::HashSet;
 
 /// Upper bound on concurrent IN-chunk queries per join step: enough to hide
 /// round-trip latency without flooding Firestore with requests.
@@ -355,29 +354,22 @@ fn retain_projected_fields(rows: &mut [DocOutput], projection: &SelectProjection
         return;
     };
 
-    let available_keys: HashSet<String> = rows
+    let fields: Vec<String> = fields
         .iter()
-        .flat_map(|doc| doc.data.keys().cloned())
+        .map(|field| field_path_segments(field).join("."))
         .collect();
-
-    let mut retained_keys: HashSet<String> = HashSet::new();
-    for field in fields {
-        let field = &field_path_segments(field).join(".");
-        if available_keys.contains(field) {
-            retained_keys.insert(field.clone());
-        }
-        if !field.contains('.') {
-            let suffix = format!(".{field}");
-            for key in &available_keys {
-                if key.ends_with(&suffix) {
-                    retained_keys.insert(key.clone());
-                }
-            }
-        }
-    }
+    let is_projected = |key: &str| {
+        fields.iter().any(|field| {
+            key == field
+                || (!field.contains('.')
+                    && key
+                        .strip_suffix(field.as_str())
+                        .is_some_and(|rest| rest.ends_with('.')))
+        })
+    };
 
     for doc in rows {
-        doc.data.retain(|k, _| retained_keys.contains(k));
+        doc.data.retain(|k, _| is_projected(k));
     }
 }
 
@@ -477,6 +469,7 @@ mod tests {
             ("name", FireqlValue::String("Alice".into())),
             ("u.name", FireqlValue::String("Bob".into())),
             ("o.total", FireqlValue::Integer(1)),
+            ("username", FireqlValue::String("carol".into())),
         ])];
 
         retain_projected_fields(
