@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum FireqlError {
     #[error("SQL parse error: {0}")]
     SqlParse(String),
