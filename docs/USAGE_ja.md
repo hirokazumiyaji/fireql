@@ -99,7 +99,7 @@ println!("{}", serde_json::to_string_pretty(&output)?);
 - `write_csv_rows_stream(rows, out).await` — CSV。ヘッダは先頭行のフィールド
 - `write_json_rows_stream(rows, out, pretty).await` — `execute` の結果をシリアライズしたものと同じ JSON 配列
 
-`rows` は `Stream<Item = Result<DocOutput>> + Unpin`、`out` は `std::io::Write` を実装する任意の型です。`write_csv_rows(rows, out)` は、メモリ上にある行（`IntoIterator<Item = DocOutput>`）を書き出す同期版です。
+`rows` は `Stream<Item = Result<DocOutput>> + Unpin`、`out` は `std::io::Write` を実装する任意の型です。`write_csv_rows(&rows, out)` は、メモリ上にある行（`&[DocOutput]`）を書き出す同期版です。全行が揃っているため、ヘッダは全行のフィールドの union になります。
 
 ```rust
 use fireql::{write_csv_rows_stream, FireqlStream};
@@ -295,9 +295,9 @@ SELECT AVG(score) FROM users WHERE active = true;
 
 ### CSV / Table
 
-- `--format csv`: ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）。後続行だけが持つフィールドは列に出ません
+- `--format csv`: ストリーミングされる SELECT（単一コレクション、JOIN なし）では、ヘッダ列は**先頭行のフィールド**のみ（行ストリーミング可能）です。後続行だけが持つフィールドは列に出ません。JOIN などバッファ済みの結果では全行のフィールド union を使います
 - `--format table`: 表示用のため全行のフィールド union をバッファリングします
-- ライブラリから行を逐次書き出す場合は `execute_stream` と `write_csv_rows_stream` / `write_json_rows_stream` を使えます（[ストリーミング](#ストリーミング) を参照）
+- ライブラリからは、バッファ済みの行を `write_csv_rows`（union ヘッダ）で CSV に書き出せます。行を逐次書き出す場合は `execute_stream` と `write_csv_rows_stream`（先頭行ヘッダ）/ `write_json_rows_stream` を使えます（[ストリーミング](#ストリーミング) を参照）
 
 ## 7. Firestore 制約（実装で検証）
 
