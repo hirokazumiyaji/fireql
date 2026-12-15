@@ -3,19 +3,30 @@ use futures::stream::BoxStream;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// A document returned by a SELECT.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocOutput {
+    /// The document id.
     pub id: String,
+    /// The document path relative to the database's documents root.
     pub path: String,
+    /// The document fields.
     pub data: BTreeMap<String, FireqlValue>,
 }
 
+/// Result of [`crate::Fireql::execute`].
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum FireqlOutput {
+    /// Rows of a SELECT statement.
     Rows(Vec<DocOutput>),
-    Affected { affected: u64 },
+    /// Number of documents written by INSERT SELECT, UPDATE or DELETE.
+    Affected {
+        /// The number of documents written.
+        affected: u64,
+    },
+    /// Aggregation results keyed by output column name.
     Aggregation(BTreeMap<String, FireqlValue>),
 }
 
