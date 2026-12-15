@@ -6,7 +6,7 @@ use crate::output::FireqlOutput;
 use crate::planner::plan_select;
 use crate::sql::{CollectionSpec, InsertSelectStatement, Projection, SelectProjection};
 use firestore::{firestore_document_from_map, FirestoreDb};
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::stream::{StreamExt, TryStreamExt};
 use gcloud_sdk::google::firestore::v1::{precondition, write, Document, Precondition, Write};
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::Value as JsonValue;
@@ -76,13 +76,7 @@ pub(super) async fn execute_insert_select(
         })
         .buffer_unordered(batch_parallelism);
 
-    // Collect into a Vec stream so drain_batch_results can poll it; an empty
-    // source yields no chunks and reports affected = 0.
-    let results: Vec<_> = chunk_stream.collect().await;
-    if results.is_empty() {
-        return Ok(FireqlOutput::Affected { affected: 0 });
-    }
-    drain_batch_results(stream::iter(results)).await
+    drain_batch_results(chunk_stream).await
 }
 
 fn insert_select_query_projection(projection: &Projection) -> Option<Projection> {

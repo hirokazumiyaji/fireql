@@ -1,7 +1,7 @@
-use super::parser::{parse_insert_select, parse_query};
+use super::parser::{extract_function_arg_list, parse_collection_args, parse_insert_select};
 use super::{CollectionSpec, StatementAst};
 use crate::error::{FireqlError, Result};
-use sqlparser::ast::Statement;
+use sqlparser::ast::{Expr, Statement};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -102,17 +102,14 @@ fn find_matching_paren(input: &str, open_idx: usize) -> Option<usize> {
 }
 
 fn parse_collection_target_expr(target_expr: &str) -> Result<CollectionSpec> {
-    let sql = format!("SELECT * FROM {target_expr}");
-    let dialect = GenericDialect {};
-    let mut statements =
-        Parser::parse_sql(&dialect, &sql).map_err(|e| FireqlError::SqlParse(e.to_string()))?;
-    match statements.remove(0) {
-        Statement::Query(query) => match parse_query(*query)? {
-            StatementAst::Select(select) => Ok(select.collection),
-            _ => Err(FireqlError::Unsupported(
-                "INSERT target rewrite produced unsupported statement".to_string(),
-            )),
-        },
+    let expr = Parser::new(&GenericDialect {})
+        .try_with_sql(target_expr)
+        .and_then(|mut parser| parser.parse_expr())
+        .map_err(|e| FireqlError::SqlParse(e.to_string()))?;
+    match expr {
+        Expr::Function(function) => {
+            parse_collection_args(extract_function_arg_list(&function.args)?)
+        }
         _ => Err(FireqlError::Unsupported(
             "INSERT target rewrite produced unsupported statement".to_string(),
         )),
