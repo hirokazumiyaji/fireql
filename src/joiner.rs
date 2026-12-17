@@ -5,7 +5,7 @@ use crate::value::FireqlValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum JoinKey<'a> {
+pub(crate) enum JoinKey<'a> {
     String(&'a str),
     Integer(i64),
     Boolean(bool),
@@ -13,7 +13,7 @@ pub enum JoinKey<'a> {
 }
 
 impl<'a> JoinKey<'a> {
-    pub fn from_fireql_value(value: &'a FireqlValue) -> std::result::Result<Self, String> {
+    pub(crate) fn from_fireql_value(value: &'a FireqlValue) -> std::result::Result<Self, String> {
         match value {
             FireqlValue::String(s) => Ok(JoinKey::String(s)),
             FireqlValue::Integer(i) => Ok(JoinKey::Integer(*i)),
@@ -25,7 +25,7 @@ impl<'a> JoinKey<'a> {
         }
     }
 
-    pub fn to_json_value(self) -> serde_json::Value {
+    pub(crate) fn to_json_value(self) -> serde_json::Value {
         match self {
             JoinKey::String(s) => serde_json::Value::String(s.to_string()),
             JoinKey::Integer(i) => serde_json::Value::Number(i.into()),
@@ -39,19 +39,22 @@ fn doc_key<'a>(doc: &'a DocOutput, field: &str) -> Result<JoinKey<'a>> {
     if field == "__name__" {
         Ok(JoinKey::String(&doc.id))
     } else {
-        match doc.data.get(field) {
-            Some(v) => {
+        doc.data.get(field).map_or_else(
+            || Ok(JoinKey::Null),
+            |v| {
                 JoinKey::from_fireql_value(v).map_err(|reason| FireqlError::UnsupportedJoinKey {
                     field: field.to_string(),
                     reason,
                 })
-            }
-            None => Ok(JoinKey::Null),
-        }
+            },
+        )
     }
 }
 
-pub fn extract_join_keys<'a>(docs: &'a [DocOutput], field: &str) -> Result<Vec<JoinKey<'a>>> {
+pub(crate) fn extract_join_keys<'a>(
+    docs: &'a [DocOutput],
+    field: &str,
+) -> Result<Vec<JoinKey<'a>>> {
     let mut seen = HashSet::new();
     let mut keys = Vec::new();
     for doc in docs {
@@ -98,16 +101,16 @@ fn merge_right(
     data
 }
 
-pub struct JoinParams<'a> {
-    pub left_field: &'a str,
-    pub right_field: &'a str,
-    pub join_type: JoinType,
-    pub left_prefix: &'a str,
-    pub right_prefix: &'a str,
-    pub prefix_left: bool,
+pub(crate) struct JoinParams<'a> {
+    pub(crate) left_field: &'a str,
+    pub(crate) right_field: &'a str,
+    pub(crate) join_type: JoinType,
+    pub(crate) left_prefix: &'a str,
+    pub(crate) right_prefix: &'a str,
+    pub(crate) prefix_left: bool,
 }
 
-pub fn hash_join(
+pub(crate) fn hash_join(
     left_docs: Vec<DocOutput>,
     right_docs: &[DocOutput],
     params: &JoinParams<'_>,

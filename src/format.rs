@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{FireqlError, Result};
 use crate::output::{DocOutput, FireqlOutput};
 use crate::value::FireqlValue;
 use futures::StreamExt;
@@ -141,7 +141,8 @@ fn format_csv(output: &FireqlOutput) -> Result<String> {
     }
 
     let bytes = wtr.into_inner().map_err(|e| e.into_error())?;
-    Ok(String::from_utf8(bytes).expect("CSV output is always valid UTF-8"))
+    String::from_utf8(bytes)
+        .map_err(|err| FireqlError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))
 }
 
 /// Writes already materialized SELECT rows (e.g. JOIN results) as CSV. All

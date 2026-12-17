@@ -1,3 +1,5 @@
+//! CLI integration tests.
+
 mod support;
 
 use serde_json::json;

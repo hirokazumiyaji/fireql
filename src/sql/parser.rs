@@ -80,13 +80,13 @@ pub(super) fn into_function_arg_list(
     match args {
         FunctionArguments::List(list) => Ok(list.args),
         FunctionArguments::None => Ok(Vec::new()),
-        _ => Err(FireqlError::Unsupported(
+        FunctionArguments::Subquery(_) => Err(FireqlError::Unsupported(
             "Subquery function arguments are not supported".to_string(),
         )),
     }
 }
 
-pub fn parse_sql(input: &str) -> Result<StatementAst> {
+pub(crate) fn parse_sql(input: &str) -> Result<StatementAst> {
     if let Some(stmt) = super::rewrite::try_parse_insert_collection_function(input)? {
         return Ok(stmt);
     }
@@ -212,13 +212,10 @@ pub(super) fn parse_insert_select(
     let source = insert.source.ok_or_else(|| {
         FireqlError::Unsupported("Only INSERT INTO ... SELECT is supported".to_string())
     })?;
-    let source = match parse_query(*source)? {
-        StatementAst::Select(select) => select,
-        _ => {
-            return Err(FireqlError::Unsupported(
-                "INSERT source must be a SELECT query".to_string(),
-            ))
-        }
+    let StatementAst::Select(source) = parse_query(*source)? else {
+        return Err(FireqlError::Unsupported(
+            "INSERT source must be a SELECT query".to_string(),
+        ));
     };
 
     if source.collection.is_group {

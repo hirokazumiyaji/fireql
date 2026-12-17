@@ -46,6 +46,9 @@ unicode-general-category = "1.1"
 
 [lints.rust]
 unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
 
 [lints.clippy]
 redundant_clone = "deny"
@@ -53,3 +56,12 @@ implicit_clone = "deny"
 unnecessary_to_owned = "deny"
 clone_on_ref_ptr = "deny"
 assigning_clones = "deny"
+needless_pass_by_value = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+return_self_not_must_use = "warn"
+missing_errors_doc = "warn"
+manual_let_else = "warn"
+use_self = "warn"
+option_if_let_else = "warn"
+match_wildcard_for_single_variants = "warn"

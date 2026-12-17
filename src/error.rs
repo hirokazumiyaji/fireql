@@ -49,7 +49,7 @@ pub enum FireqlError {
         failed: u64,
         /// The first error encountered.
         #[source]
-        first_error: Box<FireqlError>,
+        first_error: Box<Self>,
     },
     /// Firestore returned an error.
     #[error("Firestore error: {0}")]

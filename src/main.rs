@@ -1,3 +1,5 @@
+//! CLI entry point for fireql.
+
 use clap::Parser;
 use fireql::{
     write_csv_rows, write_csv_rows_stream, write_json_rows_stream, DocOutput, Fireql, FireqlConfig,
@@ -50,9 +52,9 @@ enum OutputFormat {
 impl From<OutputFormat> for Format {
     fn from(format: OutputFormat) -> Self {
         match format {
-            OutputFormat::Json => Format::Json,
-            OutputFormat::Csv => Format::Csv,
-            OutputFormat::Table => Format::Table,
+            OutputFormat::Json => Self::Json,
+            OutputFormat::Csv => Self::Csv,
+            OutputFormat::Table => Self::Table,
         }
     }
 }

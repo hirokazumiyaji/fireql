@@ -304,6 +304,6 @@ pub(in crate::sql) fn object_name_to_string(name: &ObjectName) -> String {
 pub(in crate::sql) fn object_name_to_field_path(name: ObjectName) -> String {
     field_path_owned(name.0.into_iter().filter_map(|part| match part {
         ObjectNamePart::Identifier(ident) => Some(ident.value),
-        _ => None,
+        ObjectNamePart::Function(_) => None,
     }))
 }
