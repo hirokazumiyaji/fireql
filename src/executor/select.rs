@@ -59,17 +59,25 @@ fn scoped_query<'a>(
 /// callers may consume it while the parsed statement is dropped.
 pub(super) async fn stream_select_rows<'a>(
     db: &'a FirestoreDb,
-    stmt: &crate::sql::SelectStatement,
+    stmt: crate::sql::SelectStatement,
 ) -> Result<BoxStream<'a, Result<DocOutput>>> {
-    let return_only_fields = match &stmt.projection {
-        SelectProjection::Fields(fields) => Some(fields.as_slice()),
-        _ => None,
+    let crate::sql::SelectStatement {
+        collection,
+        projection,
+        filter,
+        order_by,
+        limit,
+        ..
+    } = stmt;
+    let return_only_fields = match projection {
+        SelectProjection::Fields(fields) => Some(fields),
+        SelectProjection::All | SelectProjection::Aggregations(_) => None,
     };
     let planned = plan_select(
-        &stmt.collection,
-        stmt.filter.as_ref(),
-        &stmt.order_by,
-        stmt.limit,
+        collection,
+        filter,
+        order_by,
+        limit,
         return_only_fields,
         Some(db.get_documents_path().as_str()),
     )?;
@@ -86,20 +94,23 @@ pub(super) async fn execute_select(
     stmt: crate::sql::SelectStatement,
 ) -> Result<FireqlOutput> {
     if !stmt.joins.is_empty() {
-        return execute_join_select(db, &stmt).await;
+        return execute_join_select(db, stmt).await;
     }
 
-    match stmt.projection {
-        SelectProjection::All | SelectProjection::Fields(_) => {
-            let rows: Vec<DocOutput> = stream_select_rows(db, &stmt).await?.try_collect().await?;
-            Ok(FireqlOutput::Rows(rows))
-        }
-        SelectProjection::Aggregations(aggregations) => {
+    match stmt {
+        crate::sql::SelectStatement {
+            collection,
+            filter,
+            order_by,
+            limit,
+            projection: SelectProjection::Aggregations(aggregations),
+            ..
+        } => {
             let planned = plan_aggregation(
-                &stmt.collection,
-                stmt.filter.as_ref(),
-                &stmt.order_by,
-                stmt.limit,
+                collection,
+                filter,
+                order_by,
+                limit,
                 aggregations,
                 Some(db.get_documents_path().as_str()),
             )?;
@@ -120,6 +131,10 @@ pub(super) async fn execute_select(
                 .transpose()?
                 .unwrap_or_default();
             Ok(FireqlOutput::Aggregation(data))
+        }
+        stmt => {
+            let rows: Vec<DocOutput> = stream_select_rows(db, stmt).await?.try_collect().await?;
+            Ok(FireqlOutput::Rows(rows))
         }
     }
 }
@@ -162,17 +177,23 @@ fn effective_left_join_field(
 
 async fn execute_join_select(
     db: &FirestoreDb,
-    stmt: &crate::sql::SelectStatement,
+    stmt: crate::sql::SelectStatement,
 ) -> Result<FireqlOutput> {
-    let left_alias = stmt
-        .alias
-        .as_deref()
-        .unwrap_or(&stmt.collection.collection_id);
+    let crate::sql::SelectStatement {
+        collection,
+        alias,
+        projection,
+        filter,
+        order_by,
+        limit,
+        joins,
+    } = stmt;
+    let left_alias = alias.unwrap_or_else(|| collection.collection_id.clone());
     let left_planned = plan_select(
-        &stmt.collection,
-        stmt.filter.as_ref(),
-        &stmt.order_by,
-        stmt.limit,
+        collection,
+        filter,
+        order_by,
+        limit,
         None,
         Some(db.get_documents_path().as_str()),
     )?;
@@ -188,11 +209,11 @@ async fn execute_join_select(
     // これまでに結合した右側テーブルの別名 (別名がなければコレクション名)。
     // 後続の JOIN の ON 句が先行する右側テーブルの `__name__` を参照できるかの
     // 判定に使う。
-    let mut joined_names: Vec<String> = Vec::with_capacity(stmt.joins.len());
+    let mut joined_names: Vec<String> = Vec::with_capacity(joins.len());
 
-    for (index, join) in stmt.joins.iter().enumerate() {
+    for (index, join) in joins.iter().enumerate() {
         let effective_left_field =
-            effective_left_join_field(join, is_joined, left_alias, &joined_names)?;
+            effective_left_join_field(join, is_joined, &left_alias, &joined_names)?;
 
         let mut keys = extract_join_keys(&current_result, &effective_left_field)?;
         if join.right_field == "__name__" {
@@ -208,12 +229,8 @@ async fn execute_join_select(
             .as_deref()
             .unwrap_or(&join.collection.collection_id);
 
-        let return_fields = right_return_fields(
-            &stmt.projection,
-            join,
-            &stmt.joins[index + 1..],
-            right_prefix,
-        );
+        let return_fields =
+            right_return_fields(&projection, join, &joins[index + 1..], right_prefix);
         let right_docs = fetch_right_docs(db, join, &keys, return_fields).await?;
 
         current_result = hash_join(
@@ -223,7 +240,7 @@ async fn execute_join_select(
                 left_field: &effective_left_field,
                 right_field: &join.right_field,
                 join_type: join.join_type,
-                left_prefix: left_alias,
+                left_prefix: &left_alias,
                 right_prefix,
                 prefix_left: !is_joined,
             },
@@ -233,7 +250,7 @@ async fn execute_join_select(
         joined_names.push(right_prefix.to_string());
     }
 
-    retain_projected_fields(&mut current_result, &stmt.projection);
+    retain_projected_fields(&mut current_result, &projection);
 
     Ok(FireqlOutput::Rows(current_result))
 }
@@ -322,11 +339,11 @@ async fn fetch_right_docs(
         };
 
         plan_select(
-            &join.collection,
-            Some(&in_filter),
-            &[],
+            join.collection.clone(),
+            Some(in_filter),
+            Vec::new(),
             None,
-            return_fields.as_deref(),
+            return_fields.clone(),
             Some(db.get_documents_path().as_str()),
         )
     });

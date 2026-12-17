@@ -32,17 +32,26 @@ pub struct PlannedAggregation {
 }
 
 pub fn plan_select(
-    collection: &CollectionSpec,
-    filter: Option<&FilterExpr>,
-    order_by: &[OrderBy],
+    collection: CollectionSpec,
+    filter: Option<FilterExpr>,
+    order_by: Vec<OrderBy>,
     limit: Option<u32>,
-    return_only_fields: Option<&[String]>,
+    return_only_fields: Option<Vec<String>>,
     documents_path: Option<&str>,
 ) -> Result<PlannedSelect> {
-    let collection_id = firestore_query_collection(collection);
-    let all_descendants = collection.is_group;
+    let CollectionSpec {
+        collection_id,
+        parent_path,
+        is_group,
+    } = collection;
+    let collection_id = if is_group {
+        FirestoreQueryCollection::Group(vec![collection_id])
+    } else {
+        FirestoreQueryCollection::Single(collection_id)
+    };
+    let all_descendants = is_group;
 
-    let parent = if let Some(pp) = &collection.parent_path {
+    let parent = if let Some(pp) = parent_path {
         let base = documents_path.ok_or_else(|| {
             FireqlError::InvalidQuery(
                 "collection() with a subcollection path requires database context".to_string(),
@@ -61,9 +70,9 @@ pub fn plan_select(
     };
 
     let order_by = order_by
-        .iter()
+        .into_iter()
         .map(|item| FirestoreQueryOrder {
-            field_name: item.field.clone(),
+            field_name: item.field,
             direction: match item.direction {
                 OrderDirection::Asc => FirestoreQueryDirection::Ascending,
                 OrderDirection::Desc => FirestoreQueryDirection::Descending,
@@ -78,14 +87,14 @@ pub fn plan_select(
         filter,
         order_by,
         limit,
-        return_only_fields: return_only_fields.map(<[String]>::to_vec),
+        return_only_fields,
     })
 }
 
 pub fn plan_aggregation(
-    collection: &CollectionSpec,
-    filter: Option<&FilterExpr>,
-    order_by: &[OrderBy],
+    collection: CollectionSpec,
+    filter: Option<FilterExpr>,
+    order_by: Vec<OrderBy>,
     limit: Option<u32>,
     aggregations: Vec<AggregationExpr>,
     documents_path: Option<&str>,
@@ -109,13 +118,13 @@ pub fn plan_aggregation(
 
 pub fn build_filter(
     fb: &FirestoreQueryFilterBuilder,
-    filter: &FilterExpr,
+    filter: FilterExpr,
     documents_path: Option<&str>,
 ) -> Result<Option<FirestoreQueryFilter>> {
     match filter {
         FilterExpr::Compare { field, op, value } => {
             let firestore_value = sql_value_to_firestore(value, documents_path)?;
-            let f = fb.field(field);
+            let f = fb.field(&field);
             let filter = match op {
                 CompareOp::Eq => f.eq(firestore_value),
                 CompareOp::NotEq => f.neq(firestore_value),
@@ -128,11 +137,11 @@ pub fn build_filter(
         }
         FilterExpr::ArrayContains { field, value } => {
             let firestore_value = sql_value_to_firestore(value, documents_path)?;
-            Ok(fb.field(field).array_contains(firestore_value))
+            Ok(fb.field(&field).array_contains(firestore_value))
         }
         FilterExpr::ArrayContainsAny { field, values } => {
             let firestore_value = sql_values_to_firestore_array(values, documents_path)?;
-            Ok(fb.field(field).array_contains_any(firestore_value))
+            Ok(fb.field(&field).array_contains_any(firestore_value))
         }
         FilterExpr::InList {
             field,
@@ -140,8 +149,8 @@ pub fn build_filter(
             negated,
         } => {
             let value = sql_values_to_firestore_array(values, documents_path)?;
-            let f = fb.field(field);
-            let filter = if *negated {
+            let f = fb.field(&field);
+            let filter = if negated {
                 f.is_not_in(value)
             } else {
                 f.is_in(value)
@@ -149,7 +158,7 @@ pub fn build_filter(
             Ok(filter)
         }
         FilterExpr::Unary { field, op } => {
-            let f = fb.field(field);
+            let f = fb.field(&field);
             let filter = match op {
                 UnaryOp::IsNull => f.is_null(),
                 UnaryOp::IsNotNull => f.is_not_null(),
@@ -158,14 +167,14 @@ pub fn build_filter(
         }
         FilterExpr::And(filters) => {
             let built: Vec<Option<FirestoreQueryFilter>> = filters
-                .iter()
+                .into_iter()
                 .map(|f| build_filter(fb, f, documents_path))
                 .collect::<Result<Vec<_>>>()?;
             Ok(fb.for_all(built))
         }
         FilterExpr::Or(filters) => {
             let built: Vec<Option<FirestoreQueryFilter>> = filters
-                .iter()
+                .into_iter()
                 .map(|f| build_filter(fb, f, documents_path))
                 .collect::<Result<Vec<_>>>()?;
             Ok(fb.for_any(built))
@@ -174,22 +183,22 @@ pub fn build_filter(
 }
 
 pub(crate) fn sql_value_to_firestore(
-    value: &SqlValue,
+    value: SqlValue,
     documents_path: Option<&str>,
 ) -> Result<FirestoreValue> {
     match value {
-        SqlValue::Literal(json) => Ok(json.clone().into()),
+        SqlValue::Literal(json) => Ok(json.into()),
         SqlValue::Reference(path) => {
             let full = expand_reference_path(path, documents_path)?;
             Ok(FirestoreReference(full).into())
         }
-        SqlValue::Timestamp(ts) => Ok(FirestoreTimestamp(*ts).into()),
+        SqlValue::Timestamp(ts) => Ok(FirestoreTimestamp(ts).into()),
         SqlValue::CurrentTimestamp => Ok(FirestoreTimestamp(Utc::now()).into()),
     }
 }
 
 pub(crate) fn sql_values_to_firestore_array(
-    values: &[SqlValue],
+    values: Vec<SqlValue>,
     documents_path: Option<&str>,
 ) -> Result<FirestoreValue> {
     let mut array_values = Vec::with_capacity(values.len());
@@ -216,14 +225,6 @@ struct FirestoreReference(pub String);
 #[derive(Serialize)]
 struct FirestoreTimestamp(pub DateTime<Utc>);
 
-fn firestore_query_collection(collection: &CollectionSpec) -> FirestoreQueryCollection {
-    if collection.is_group {
-        FirestoreQueryCollection::Group(vec![collection.collection_id.clone()])
-    } else {
-        FirestoreQueryCollection::Single(collection.collection_id.clone())
-    }
-}
-
 fn is_absolute_resource_name(path: &str) -> bool {
     let mut segments = path.split('/');
     segments.next() == Some("projects")
@@ -233,11 +234,11 @@ fn is_absolute_resource_name(path: &str) -> bool {
         && segments.next() == Some("documents")
 }
 
-fn expand_reference_path(path: &str, documents_path: Option<&str>) -> Result<String> {
-    if is_absolute_resource_name(path) {
-        return Ok(path.to_string());
+fn expand_reference_path(path: String, documents_path: Option<&str>) -> Result<String> {
+    if is_absolute_resource_name(&path) {
+        return Ok(path);
     }
-    crate::sql::split_path(path, crate::sql::PathKind::Document)?;
+    crate::sql::split_path(&path, crate::sql::PathKind::Document)?;
     let base = documents_path
         .ok_or_else(|| FireqlError::InvalidQuery("ref(path) requires absolute path".to_string()))?;
     Ok(format!("{base}/{path}"))
@@ -266,9 +267,9 @@ mod tests {
             is_group: false,
         };
         let plan = plan_select(
-            &col,
+            col,
             None,
-            &[],
+            vec![],
             None,
             None,
             Some("projects/x/databases/(default)/documents"),
@@ -292,7 +293,7 @@ mod tests {
             parent_path: None,
             is_group: true,
         };
-        let plan = plan_select(&col, None, &[], None, None, None).unwrap();
+        let plan = plan_select(col, None, vec![], None, None, None).unwrap();
         assert_eq!(plan.parent, None);
         assert!(plan.all_descendants);
     }
@@ -329,13 +330,13 @@ mod tests {
             compare("a", CompareOp::Gt, 1),
             FilterExpr::Or(vec![in_list("b", &[1]), in_list("c", &[2])]),
         ]);
-        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
+        assert!(plan_select(collection(), Some(filter), vec![], None, None, None).is_ok());
     }
 
     #[test]
     fn multiple_in_filters_in_same_and_are_allowed() {
         let filter = FilterExpr::And(vec![in_list("a", &[1, 2]), in_list("b", &[3, 4])]);
-        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
+        assert!(plan_select(collection(), Some(filter), vec![], None, None, None).is_ok());
     }
 
     #[test]
@@ -344,26 +345,19 @@ mod tests {
             compare("a", CompareOp::Gt, 1),
             compare("b", CompareOp::Lt, 2),
         ]);
-        assert!(plan_select(&collection(), Some(&filter), &[], None, None, None).is_ok());
+        assert!(plan_select(collection(), Some(filter), vec![], None, None, None).is_ok());
     }
 
     #[test]
     fn inequality_with_order_by_on_other_field_is_allowed() {
         let filter = compare("a", CompareOp::Gt, 1);
-        let plan = plan_select(
-            &collection(),
-            Some(&filter),
-            &order_by("b"),
-            None,
-            None,
-            None,
-        );
+        let plan = plan_select(collection(), Some(filter), order_by("b"), None, None, None);
         assert!(plan.is_ok());
     }
 
     #[test]
     fn aggregation_disallows_order_by_and_limit() {
-        let filter = FilterExpr::Compare {
+        let filter = || FilterExpr::Compare {
             field: "age".to_string(),
             op: CompareOp::Gt,
             value: SqlValue::Literal(JsonValue::from(10)),
@@ -378,9 +372,9 @@ mod tests {
         };
 
         let err = plan_aggregation(
-            &collection(),
-            Some(&filter),
-            &order_by,
+            collection(),
+            Some(filter()),
+            order_by,
             None,
             vec![agg.clone()],
             None,
@@ -388,15 +382,22 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
 
-        let err = plan_aggregation(&collection(), Some(&filter), &[], Some(10), vec![agg], None)
-            .unwrap_err();
+        let err = plan_aggregation(
+            collection(),
+            Some(filter()),
+            vec![],
+            Some(10),
+            vec![agg],
+            None,
+        )
+        .unwrap_err();
         assert!(matches!(err, FireqlError::InvalidQuery(_)));
     }
 
     #[test]
     fn reference_value_expands_relative_path() {
         let value = SqlValue::Reference("users/u1".to_string());
-        let fv = sql_value_to_firestore(&value, Some("projects/p/databases/(default)/documents"))
+        let fv = sql_value_to_firestore(value, Some("projects/p/databases/(default)/documents"))
             .unwrap();
         match fv.value.value_type {
             Some(ValueType::ReferenceValue(path)) => {
@@ -409,7 +410,7 @@ mod tests {
     #[test]
     fn reference_relative_path_starting_with_projects_is_expanded() {
         let value = SqlValue::Reference("projects/p1".to_string());
-        let fv = sql_value_to_firestore(&value, Some("projects/p/databases/(default)/documents"))
+        let fv = sql_value_to_firestore(value, Some("projects/p/databases/(default)/documents"))
             .unwrap();
         match fv.value.value_type {
             Some(ValueType::ReferenceValue(path)) => {
@@ -424,7 +425,7 @@ mod tests {
         for path in ["/users/u1", "users", "users//u1"] {
             let value = SqlValue::Reference(path.to_string());
             let result =
-                sql_value_to_firestore(&value, Some("projects/p/databases/(default)/documents"));
+                sql_value_to_firestore(value, Some("projects/p/databases/(default)/documents"));
             assert!(result.is_err(), "{path}");
         }
     }
@@ -434,7 +435,7 @@ mod tests {
         let abs = "projects/p/databases/(default)/documents/users/u1";
         let value = SqlValue::Reference(abs.to_string());
         let fv =
-            sql_value_to_firestore(&value, Some("projects/other/databases/(default)/documents"))
+            sql_value_to_firestore(value, Some("projects/other/databases/(default)/documents"))
                 .unwrap();
         match fv.value.value_type {
             Some(ValueType::ReferenceValue(path)) => {
@@ -450,7 +451,7 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         let value = SqlValue::Timestamp(parsed);
-        let fv = sql_value_to_firestore(&value, None).unwrap();
+        let fv = sql_value_to_firestore(value, None).unwrap();
         match fv.value.value_type {
             Some(ValueType::TimestampValue(ts)) => {
                 assert_eq!(ts.seconds, 1704067200);
@@ -462,7 +463,7 @@ mod tests {
     #[test]
     fn current_timestamp_value_is_now() {
         let value = SqlValue::CurrentTimestamp;
-        let fv = sql_value_to_firestore(&value, None).unwrap();
+        let fv = sql_value_to_firestore(value, None).unwrap();
         match fv.value.value_type {
             Some(ValueType::TimestampValue(ts)) => {
                 let now = Utc::now().timestamp();

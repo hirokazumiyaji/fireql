@@ -50,7 +50,7 @@ pub(super) struct UpdateParts {
 }
 
 pub(super) fn build_update_parts(
-    assignments: &[(String, SqlValue)],
+    assignments: Vec<(String, SqlValue)>,
     base_doc_path: Option<&str>,
 ) -> Result<UpdateParts> {
     let mut update_mask_fields = Vec::with_capacity(assignments.len());
@@ -58,21 +58,23 @@ pub(super) fn build_update_parts(
     let mut transforms = Vec::new();
 
     for (field, value) in assignments {
-        if matches!(value, SqlValue::CurrentTimestamp) {
-            transforms.push(document_transform::FieldTransform {
-                field_path: field.clone(),
-                transform_type: Some(
-                    document_transform::field_transform::TransformType::SetToServerValue(
-                        document_transform::field_transform::ServerValue::RequestTime as i32,
+        match value {
+            SqlValue::CurrentTimestamp => {
+                transforms.push(document_transform::FieldTransform {
+                    field_path: field,
+                    transform_type: Some(
+                        document_transform::field_transform::TransformType::SetToServerValue(
+                            document_transform::field_transform::ServerValue::RequestTime as i32,
+                        ),
                     ),
-                ),
-            });
-            continue;
+                });
+            }
+            value => {
+                let fv = sql_value_to_firestore(value, base_doc_path)?;
+                set_field_path(&mut fields, &field, fv.value);
+                update_mask_fields.push(field);
+            }
         }
-
-        let fv = sql_value_to_firestore(value, base_doc_path)?;
-        set_field_path(&mut fields, field, fv.value);
-        update_mask_fields.push(field.clone());
     }
 
     Ok(UpdateParts {
@@ -252,9 +254,9 @@ pub(super) async fn drain_batch_results(
 
 pub(super) async fn execute_batch_write(
     db: &FirestoreDb,
-    collection: &CollectionSpec,
-    filter: &FilterExpr,
-    order_by: &[OrderBy],
+    collection: CollectionSpec,
+    filter: FilterExpr,
+    order_by: Vec<OrderBy>,
     limit: Option<u32>,
     batch_parallelism: usize,
     op: BatchOp,
@@ -300,7 +302,7 @@ mod tests {
     fn update_parts_turn_current_timestamp_into_server_timestamp_transform() {
         let assignments = vec![("updated_at".to_string(), SqlValue::CurrentTimestamp)];
 
-        let parts = build_update_parts(&assignments, None).expect("parts");
+        let parts = build_update_parts(assignments, None).expect("parts");
 
         assert!(parts.update_mask.field_paths.is_empty());
         assert!(parts.fields.is_empty());
@@ -324,7 +326,7 @@ mod tests {
             ("updated_at".to_string(), SqlValue::CurrentTimestamp),
         ];
 
-        let parts = build_update_parts(&assignments, None).expect("parts");
+        let parts = build_update_parts(assignments, None).expect("parts");
 
         assert_eq!(parts.update_mask.field_paths, vec!["status".to_string()]);
         assert_eq!(parts.fields.len(), 1);
@@ -349,7 +351,7 @@ mod tests {
             SqlValue::Literal(JsonValue::from(30)),
         )];
 
-        let parts = build_update_parts(&assignments, None).expect("parts");
+        let parts = build_update_parts(assignments, None).expect("parts");
 
         assert_eq!(
             parts.update_mask.field_paths,
@@ -383,7 +385,7 @@ mod tests {
             "status".to_string(),
             SqlValue::Literal(JsonValue::String("active".to_string())),
         )];
-        let parts = build_update_parts(&assignments, None).expect("parts");
+        let parts = build_update_parts(assignments, None).expect("parts");
 
         let writer = db.create_simple_batch_writer().await.expect("writer");
         let mut batch = writer.new_batch();
@@ -413,7 +415,7 @@ mod tests {
             ),
             ("updated_at".to_string(), SqlValue::CurrentTimestamp),
         ];
-        let op = BatchOp::Update(build_update_parts(&assignments, None).expect("parts"));
+        let op = BatchOp::Update(build_update_parts(assignments, None).expect("parts"));
         let name = "projects/p/databases/(default)/documents/users/u1/orders/o1";
 
         let write = op.write_for(name.to_string());
