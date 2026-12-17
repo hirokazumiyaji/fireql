@@ -15,23 +15,23 @@ use serde::Serialize;
 pub(crate) const MAX_IN_VALUES: usize = 30;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PlannedSelect {
-    pub collection_id: FirestoreQueryCollection,
-    pub parent: Option<String>,
-    pub all_descendants: bool,
-    pub filter: Option<FirestoreQueryFilter>,
-    pub order_by: Vec<FirestoreQueryOrder>,
-    pub limit: Option<u32>,
-    pub return_only_fields: Option<Vec<String>>,
+pub(crate) struct PlannedSelect {
+    pub(crate) collection_id: FirestoreQueryCollection,
+    pub(crate) parent: Option<String>,
+    pub(crate) all_descendants: bool,
+    pub(crate) filter: Option<FirestoreQueryFilter>,
+    pub(crate) order_by: Vec<FirestoreQueryOrder>,
+    pub(crate) limit: Option<u32>,
+    pub(crate) return_only_fields: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PlannedAggregation {
-    pub select: PlannedSelect, // order_by/limit empty; enforced in plan_aggregation
-    pub aggregations: Vec<AggregationExpr>, // fireql SQL AST; Fluent mapping at execute time
+pub(crate) struct PlannedAggregation {
+    pub(crate) select: PlannedSelect, // order_by/limit empty; enforced in plan_aggregation
+    pub(crate) aggregations: Vec<AggregationExpr>, // fireql SQL AST; Fluent mapping at execute time
 }
 
-pub fn plan_select(
+pub(crate) fn plan_select(
     collection: CollectionSpec,
     filter: Option<FilterExpr>,
     order_by: Vec<OrderBy>,
@@ -91,7 +91,7 @@ pub fn plan_select(
     })
 }
 
-pub fn plan_aggregation(
+pub(crate) fn plan_aggregation(
     collection: CollectionSpec,
     filter: Option<FilterExpr>,
     order_by: Vec<OrderBy>,
@@ -116,7 +116,7 @@ pub fn plan_aggregation(
     })
 }
 
-pub fn build_filter(
+pub(crate) fn build_filter(
     fb: &FirestoreQueryFilterBuilder,
     filter: FilterExpr,
     documents_path: Option<&str>,
@@ -220,10 +220,10 @@ pub(crate) fn sql_values_to_firestore_array(
 }
 
 #[derive(Serialize)]
-struct FirestoreReference(pub String);
+struct FirestoreReference(pub(crate) String);
 
 #[derive(Serialize)]
-struct FirestoreTimestamp(pub DateTime<Utc>);
+struct FirestoreTimestamp(pub(crate) DateTime<Utc>);
 
 fn is_absolute_resource_name(path: &str) -> bool {
     let mut segments = path.split('/');

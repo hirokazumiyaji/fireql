@@ -299,19 +299,11 @@ async fn fetch_right_docs(
     keys: &[JoinKey<'_>],
     return_fields: Option<Vec<String>>,
 ) -> Result<Vec<DocOutput>> {
-    let doc_path = match &join.collection.parent_path {
-        Some(pp) => format!(
-            "{}/{}/{}",
-            db.get_documents_path(),
-            pp,
-            join.collection.collection_id
-        ),
-        None => format!(
-            "{}/{}",
-            db.get_documents_path(),
-            join.collection.collection_id
-        ),
-    };
+    let documents_path = db.get_documents_path();
+    let doc_path = join.collection.parent_path.as_deref().map_or_else(
+        || format!("{documents_path}/{}", join.collection.collection_id),
+        |pp| format!("{documents_path}/{pp}/{}", join.collection.collection_id),
+    );
 
     let planned_chunks = keys.chunks(MAX_IN_VALUES).map(|chunk| {
         // `__name__` / document-key filters require a ReferenceValue on the

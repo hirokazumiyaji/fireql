@@ -13,7 +13,7 @@ use batch::{build_update_parts, execute_batch_write, BatchOp};
 use insert_select::execute_insert_select;
 use select::{execute_select, stream_select_rows};
 
-pub async fn execute(
+pub(crate) async fn execute(
     db: &FirestoreDb,
     stmt: StatementAst,
     batch_parallelism: usize,
@@ -61,7 +61,7 @@ pub async fn execute(
 /// keep their memory footprint constant. Aggregations, JOINed SELECTs, and
 /// UPDATE/DELETE/INSERT SELECT statements run eagerly and are returned as
 /// [`FireqlStream::Completed`].
-pub async fn execute_stream<'a>(
+pub(crate) async fn execute_stream<'a>(
     db: &'a FirestoreDb,
     stmt: StatementAst,
     batch_parallelism: usize,

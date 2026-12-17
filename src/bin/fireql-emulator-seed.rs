@@ -1,3 +1,5 @@
+//! Seeds the Firestore emulator with fixture data for end-to-end tests.
+
 use clap::Parser;
 use firestore::{FirestoreDb, FirestoreDbOptions};
 use serde::Deserialize;

@@ -1,3 +1,5 @@
+//! Firestore emulator integration tests.
+
 mod support;
 
 use fireql::{

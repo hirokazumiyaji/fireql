@@ -108,8 +108,8 @@ fn update_write(name: String, parts: &UpdateParts) -> Write {
 impl BatchOp {
     fn write_for(&self, name: String) -> Write {
         match self {
-            BatchOp::Update(parts) => update_write(name, parts),
-            BatchOp::Delete => Write {
+            Self::Update(parts) => update_write(name, parts),
+            Self::Delete => Write {
                 update_mask: None,
                 update_transforms: vec![],
                 current_document: None,

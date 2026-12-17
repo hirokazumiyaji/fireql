@@ -100,11 +100,12 @@ fn insert_select_return_only_fields(projection: &SelectProjection) -> Option<Vec
 }
 
 fn insert_collection_path(db: &FirestoreDb, collection: &CollectionSpec) -> String {
+    let documents_path = db.get_documents_path();
     let collection_id = &collection.collection_id;
-    match &collection.parent_path {
-        Some(parent) => format!("{}/{parent}/{collection_id}", db.get_documents_path()),
-        None => format!("{}/{collection_id}", db.get_documents_path()),
-    }
+    collection.parent_path.as_deref().map_or_else(
+        || format!("{documents_path}/{collection_id}"),
+        |parent| format!("{documents_path}/{parent}/{collection_id}"),
+    )
 }
 
 struct InsertSelectParts {

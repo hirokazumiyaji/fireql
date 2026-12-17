@@ -1,3 +1,5 @@
+//! End-to-end test for the emulator seed fixture.
+
 mod support;
 
 use fireql::FireqlOutput;

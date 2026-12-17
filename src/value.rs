@@ -36,9 +36,9 @@ pub enum FireqlValue {
         longitude: f64,
     },
     /// An array of values.
-    Array(Vec<FireqlValue>),
+    Array(Vec<Self>),
     /// A map of field names to values.
-    Map(BTreeMap<String, FireqlValue>),
+    Map(BTreeMap<String, Self>),
 }
 
 impl FireqlValue {
@@ -114,10 +114,9 @@ impl FireqlValue {
                 Cow::Owned(dt.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
             }
             Self::Reference(r) => Cow::Borrowed(to_relative_path(r)),
-            Self::GeoPoint { .. } | Self::Array(_) | Self::Map(_) => Cow::Owned(
-                serde_json::to_string(&plain_json_value(self))
-                    .expect("structured value serialization cannot fail"),
-            ),
+            Self::GeoPoint { .. } | Self::Array(_) | Self::Map(_) => {
+                Cow::Owned(plain_json_value(self).to_string())
+            }
         }
     }
 }
@@ -139,10 +138,9 @@ fn to_relative_path(full_path: &str) -> &str {
     if !full_path.starts_with("projects/") {
         return full_path;
     }
-    match full_path.find(MARKER) {
-        Some(pos) => &full_path[pos + MARKER.len()..],
-        None => full_path,
-    }
+    full_path
+        .find(MARKER)
+        .map_or(full_path, |pos| &full_path[pos + MARKER.len()..])
 }
 
 // All types serialize with `_firestore_type`. Most include a `value` key,

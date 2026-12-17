@@ -33,7 +33,7 @@ pub(super) fn get_field_path<'a>(
     path: &str,
 ) -> Option<&'a Value> {
     let segments = field_path_segments(path);
-    let (first, rest) = segments.split_first().unwrap();
+    let (first, rest) = segments.split_first()?;
     rest.iter().try_fold(fields.get(first)?, |value, segment| {
         match &value.value_type {
             Some(ValueType::MapValue(map)) => map.fields.get(segment),

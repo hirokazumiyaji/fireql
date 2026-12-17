@@ -3,14 +3,14 @@ mod rewrite;
 #[cfg(test)]
 mod tests;
 
-pub use parser::parse_sql;
+pub(crate) use parser::parse_sql;
 
 use crate::error::{FireqlError, Result};
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
 
 #[derive(Debug, Clone)]
-pub enum StatementAst {
+pub(crate) enum StatementAst {
     Select(SelectStatement),
     Update(UpdateStatement),
     Delete(DeleteStatement),
@@ -18,16 +18,16 @@ pub enum StatementAst {
 }
 
 #[derive(Debug, Clone)]
-pub struct CollectionSpec {
-    pub collection_id: String,
-    pub parent_path: Option<String>,
-    pub is_group: bool,
+pub(crate) struct CollectionSpec {
+    pub(crate) collection_id: String,
+    pub(crate) parent_path: Option<String>,
+    pub(crate) is_group: bool,
 }
 
 /// SQL 値式の解析結果。Firestore 固有のリテラル(参照・タイムスタンプ)を
 /// JSON センチネルではなく型で表現し、不正状態を表現不能にする。
 #[derive(Debug, Clone, PartialEq)]
-pub enum SqlValue {
+pub(crate) enum SqlValue {
     Literal(JsonValue),
     Reference(String),
     Timestamp(DateTime<Utc>),
@@ -35,90 +35,90 @@ pub enum SqlValue {
 }
 
 #[derive(Debug, Clone)]
-pub enum SelectProjection {
+pub(crate) enum SelectProjection {
     All,
     Fields(Vec<String>),
     Aggregations(Vec<AggregationExpr>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AggregationExpr {
-    pub func: Aggregation,
-    pub alias: String,
+pub(crate) struct AggregationExpr {
+    pub(crate) func: Aggregation,
+    pub(crate) alias: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Aggregation {
+pub(crate) enum Aggregation {
     Count,
     Sum(String),
     Avg(String),
 }
 
 #[derive(Debug, Clone)]
-pub struct SelectStatement {
-    pub collection: CollectionSpec,
-    pub alias: Option<String>,
-    pub projection: SelectProjection,
-    pub filter: Option<FilterExpr>,
-    pub order_by: Vec<OrderBy>,
-    pub limit: Option<u32>,
-    pub joins: Vec<JoinSpec>,
+pub(crate) struct SelectStatement {
+    pub(crate) collection: CollectionSpec,
+    pub(crate) alias: Option<String>,
+    pub(crate) projection: SelectProjection,
+    pub(crate) filter: Option<FilterExpr>,
+    pub(crate) order_by: Vec<OrderBy>,
+    pub(crate) limit: Option<u32>,
+    pub(crate) joins: Vec<JoinSpec>,
 }
 
 #[derive(Debug, Clone)]
-pub struct UpdateStatement {
-    pub collection: CollectionSpec,
-    pub assignments: Vec<(String, SqlValue)>,
-    pub filter: FilterExpr,
-    pub order_by: Vec<OrderBy>,
-    pub limit: Option<u32>,
+pub(crate) struct UpdateStatement {
+    pub(crate) collection: CollectionSpec,
+    pub(crate) assignments: Vec<(String, SqlValue)>,
+    pub(crate) filter: FilterExpr,
+    pub(crate) order_by: Vec<OrderBy>,
+    pub(crate) limit: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
-pub struct DeleteStatement {
-    pub collection: CollectionSpec,
-    pub filter: FilterExpr,
-    pub order_by: Vec<OrderBy>,
-    pub limit: Option<u32>,
+pub(crate) struct DeleteStatement {
+    pub(crate) collection: CollectionSpec,
+    pub(crate) filter: FilterExpr,
+    pub(crate) order_by: Vec<OrderBy>,
+    pub(crate) limit: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
-pub struct InsertSelectStatement {
-    pub collection: CollectionSpec,
-    pub columns: Option<Vec<String>>,
-    pub source: SelectStatement,
+pub(crate) struct InsertSelectStatement {
+    pub(crate) collection: CollectionSpec,
+    pub(crate) columns: Option<Vec<String>>,
+    pub(crate) source: SelectStatement,
 }
 
 #[derive(Debug, Clone)]
-pub struct OrderBy {
-    pub field: String,
-    pub direction: OrderDirection,
+pub(crate) struct OrderBy {
+    pub(crate) field: String,
+    pub(crate) direction: OrderDirection,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum OrderDirection {
+pub(crate) enum OrderDirection {
     Asc,
     Desc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum JoinType {
+pub(crate) enum JoinType {
     Inner,
     Left,
 }
 
 #[derive(Debug, Clone)]
-pub struct JoinSpec {
-    pub join_type: JoinType,
-    pub collection: CollectionSpec,
-    pub left_field: String,
-    pub right_field: String,
-    pub left_alias: Option<String>,
-    pub right_alias: Option<String>,
+pub(crate) struct JoinSpec {
+    pub(crate) join_type: JoinType,
+    pub(crate) collection: CollectionSpec,
+    pub(crate) left_field: String,
+    pub(crate) right_field: String,
+    pub(crate) left_alias: Option<String>,
+    pub(crate) right_alias: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub enum FilterExpr {
+pub(crate) enum FilterExpr {
     Compare {
         field: String,
         op: CompareOp,
@@ -141,12 +141,12 @@ pub enum FilterExpr {
         field: String,
         op: UnaryOp,
     },
-    And(Vec<FilterExpr>),
-    Or(Vec<FilterExpr>),
+    And(Vec<Self>),
+    Or(Vec<Self>),
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum CompareOp {
+pub(crate) enum CompareOp {
     Eq,
     NotEq,
     Lt,
@@ -156,7 +156,7 @@ pub enum CompareOp {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum UnaryOp {
+pub(crate) enum UnaryOp {
     IsNull,
     IsNotNull,
 }
@@ -195,7 +195,7 @@ pub(crate) fn split_path(raw: &str, kind: PathKind) -> Result<()> {
     Ok(())
 }
 
-pub fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<String>)> {
+pub(crate) fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<String>)> {
     split_path(raw, PathKind::Collection)?;
     Ok(match raw.rsplit_once('/') {
         Some((parent_path, collection_id)) => {
@@ -270,16 +270,22 @@ pub(crate) fn field_path_owned(segments: impl IntoIterator<Item = String>) -> St
 
 /// Inverse of [`field_path`], for evaluating paths against fetched documents.
 pub(crate) fn field_path_segments(path: &str) -> Vec<String> {
-    let mut segments = vec![String::new()];
+    let mut segments = Vec::new();
+    let mut current = String::new();
     let mut chars = path.chars();
     let mut quoted = false;
     while let Some(c) = chars.next() {
         match c {
             '`' => quoted = !quoted,
-            '\\' if quoted => segments.last_mut().unwrap().extend(chars.next()),
-            '.' if !quoted => segments.push(String::new()),
-            c => segments.last_mut().unwrap().push(c),
+            '\\' if quoted => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
+            '.' if !quoted => segments.push(std::mem::take(&mut current)),
+            c => current.push(c),
         }
     }
+    segments.push(current);
     segments
 }

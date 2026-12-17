@@ -53,11 +53,9 @@ pub(crate) enum CredentialSource {
 impl std::fmt::Debug for CredentialSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CredentialSource::FilePath(_) => f.write_str("CredentialSource::FilePath(<redacted>)"),
-            CredentialSource::Json(_) => f.write_str("CredentialSource::Json(<redacted>)"),
-            CredentialSource::AccessToken(_) => {
-                f.write_str("CredentialSource::AccessToken(<redacted>)")
-            }
+            Self::FilePath(_) => f.write_str("CredentialSource::FilePath(<redacted>)"),
+            Self::Json(_) => f.write_str("CredentialSource::Json(<redacted>)"),
+            Self::AccessToken(_) => f.write_str("CredentialSource::AccessToken(<redacted>)"),
         }
     }
 }
