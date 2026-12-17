@@ -168,16 +168,21 @@ pub(crate) enum PathKind {
     Document,
 }
 
-/// Splits a relative Firestore path into its segments, rejecting empty
-/// segments and segment counts that cannot name the requested kind.
-pub(crate) fn split_path(raw: &str, kind: PathKind) -> Result<Vec<&str>> {
-    let segments: Vec<&str> = raw.split('/').collect();
+/// Validates a relative Firestore path, rejecting empty segments and segment
+/// counts that cannot name the requested kind.
+pub(crate) fn split_path(raw: &str, kind: PathKind) -> Result<()> {
+    let mut count = 0usize;
+    let mut has_empty = false;
+    for segment in raw.split('/') {
+        count += 1;
+        has_empty |= segment.is_empty();
+    }
     let count_ok = match kind {
-        PathKind::CollectionId => segments.len() == 1,
-        PathKind::Collection => !segments.len().is_multiple_of(2),
-        PathKind::Document => segments.len().is_multiple_of(2),
+        PathKind::CollectionId => count == 1,
+        PathKind::Collection => !count.is_multiple_of(2),
+        PathKind::Document => count.is_multiple_of(2),
     };
-    if !count_ok || segments.iter().any(|s| s.is_empty()) {
+    if !count_ok || has_empty {
         let expected = match kind {
             PathKind::CollectionId => "a collection id without '/'",
             PathKind::Collection => "a relative collection path ending in a collection id",
@@ -187,7 +192,7 @@ pub(crate) fn split_path(raw: &str, kind: PathKind) -> Result<Vec<&str>> {
             "Invalid path `{raw}`: expected {expected}"
         )));
     }
-    Ok(segments)
+    Ok(())
 }
 
 pub fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<String>)> {
@@ -200,27 +205,67 @@ pub fn parse_collection_relative_path(raw: &str) -> Result<(String, Option<Strin
     })
 }
 
+fn is_simple_field_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn push_quoted_field_segment(out: &mut String, segment: &str) {
+    out.push('`');
+    for c in segment.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '`' => out.push_str("\\`"),
+            _ => out.push(c),
+        }
+    }
+    out.push('`');
+}
+
+fn push_field_segment(out: &mut String, segment: &str) {
+    if is_simple_field_segment(segment) {
+        out.push_str(segment);
+    } else {
+        push_quoted_field_segment(out, segment);
+    }
+}
+
 /// Builds a Firestore field path, backtick-quoting segments that are not
 /// simple identifiers so that `first-name` or a literal `a.b` key stay one
 /// segment.
 pub(crate) fn field_path<'a>(segments: impl IntoIterator<Item = &'a str>) -> String {
-    segments
-        .into_iter()
-        .map(|segment| {
-            let mut chars = segment.chars();
-            let simple = chars
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if simple {
-                segment.to_string()
-            } else {
-                let escaped = segment.replace('\\', "\\\\").replace('`', "\\`");
-                format!("`{escaped}`")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+    let mut out = String::new();
+    for (index, segment) in segments.into_iter().enumerate() {
+        if index > 0 {
+            out.push('.');
+        }
+        push_field_segment(&mut out, segment);
+    }
+    out
+}
+
+/// Owned counterpart of [`field_path`] that reuses a single simple segment
+/// without reallocating it.
+pub(crate) fn field_path_owned(segments: impl IntoIterator<Item = String>) -> String {
+    let mut segments = segments.into_iter();
+    let Some(first) = segments.next() else {
+        return String::new();
+    };
+    let mut out = if is_simple_field_segment(&first) {
+        first
+    } else {
+        let mut quoted = String::new();
+        push_quoted_field_segment(&mut quoted, &first);
+        quoted
+    };
+    for segment in segments {
+        out.push('.');
+        push_field_segment(&mut out, &segment);
+    }
+    out
 }
 
 /// Inverse of [`field_path`], for evaluating paths against fetched documents.

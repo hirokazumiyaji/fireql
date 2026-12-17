@@ -2,7 +2,7 @@
 //! 単純名・サブコレクションパス）と JOIN ON 句を CollectionSpec / JoinSpec へ
 //! 変換する。
 
-use super::super::{field_path, split_path, CollectionSpec, JoinSpec, JoinType, PathKind};
+use super::super::{field_path_owned, split_path, CollectionSpec, JoinSpec, JoinType, PathKind};
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{
     Expr, FunctionArg, FunctionArgExpr, ObjectName, ObjectNamePart, TableFactor, TableObject,
@@ -10,33 +10,35 @@ use sqlparser::ast::{
 };
 
 pub(in crate::sql) fn parse_table_with_joins(
-    table: &TableWithJoins,
+    table: TableWithJoins,
 ) -> Result<(CollectionSpec, Option<String>)> {
-    if !table.joins.is_empty() {
+    let TableWithJoins { relation, joins } = table;
+    if !joins.is_empty() {
         return Err(FireqlError::Unsupported(
             "JOIN is not supported".to_string(),
         ));
     }
-    parse_table_factor_with_alias(&table.relation)
+    parse_table_factor_with_alias(relation)
 }
 
 pub(in crate::sql) fn parse_table_with_joins_for_select(
-    table: &TableWithJoins,
+    table: TableWithJoins,
 ) -> Result<(CollectionSpec, Option<String>, Vec<JoinSpec>)> {
-    let (collection, alias) = parse_table_factor_with_alias(&table.relation)?;
-    let mut join_specs = Vec::with_capacity(table.joins.len());
+    let TableWithJoins { relation, joins } = table;
+    let (collection, alias) = parse_table_factor_with_alias(relation)?;
+    let mut join_specs = Vec::with_capacity(joins.len());
     // Chained JOIN では 2 つ目以降の JOIN の ON 句が、先頭テーブルだけでなく
     // それまでに結合した右側テーブル (別名またはコレクション名) を参照し得る。
     // 左右の入れ替え判定に使うため、先行テーブル名の一覧を保持する。
-    let mut preceding_names: Vec<String> = Vec::with_capacity(table.joins.len() + 1);
+    let mut preceding_names: Vec<String> = Vec::with_capacity(joins.len() + 1);
     preceding_names.push(
         alias
             .clone()
             .unwrap_or_else(|| collection.collection_id.clone()),
     );
 
-    for join in &table.joins {
-        let join_type = match &join.join_operator {
+    for join in joins {
+        let (join_type, on_expr) = match join.join_operator {
             sqlparser::ast::JoinOperator::Join(sqlparser::ast::JoinConstraint::On(on_expr))
             | sqlparser::ast::JoinOperator::Inner(sqlparser::ast::JoinConstraint::On(on_expr)) => {
                 (JoinType::Inner, on_expr)
@@ -54,9 +56,9 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
             }
         };
 
-        let (right_collection, right_alias) = parse_table_factor_with_alias(&join.relation)?;
+        let (right_collection, right_alias) = parse_table_factor_with_alias(join.relation)?;
         let (first_qualifier, first_field, second_qualifier, second_field) =
-            parse_join_on_expr(join_type.1)?;
+            parse_join_on_expr(on_expr)?;
 
         // JoinSpec 構築時に right_collection がムーブされるため、先行テーブル
         // 一覧へ登録する名前は先に所有権を持たせておく。
@@ -104,7 +106,7 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
         }
 
         join_specs.push(JoinSpec {
-            join_type: join_type.0,
+            join_type,
             collection: right_collection,
             left_field,
             right_field,
@@ -118,7 +120,7 @@ pub(in crate::sql) fn parse_table_with_joins_for_select(
     Ok((collection, alias, join_specs))
 }
 
-fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec, Option<String>)> {
+fn parse_table_factor_with_alias(factor: TableFactor) -> Result<(CollectionSpec, Option<String>)> {
     match factor {
         TableFactor::Table {
             name,
@@ -136,15 +138,15 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
                     "Table alias column list",
                 ),
             ])?;
-            let alias_str = alias.as_ref().map(|a| a.name.value.clone());
+            let alias_str = alias.map(|a| a.name.value);
             if let Some(tfa) = args {
-                let func_name = object_name_to_string(name);
+                let func_name = object_name_to_string(&name);
                 if func_name.eq_ignore_ascii_case("collection_group") {
-                    let spec = parse_collection_group_args(&tfa.args)?;
+                    let spec = parse_collection_group_args(tfa.args)?;
                     return Ok((spec, alias_str));
                 }
                 if func_name.eq_ignore_ascii_case("collection") {
-                    let spec = parse_collection_args(&tfa.args)?;
+                    let spec = parse_collection_args(tfa.args)?;
                     return Ok((spec, alias_str));
                 }
                 return Err(FireqlError::Unsupported(format!(
@@ -161,7 +163,7 @@ fn parse_table_factor_with_alias(factor: &TableFactor) -> Result<(CollectionSpec
     }
 }
 
-fn parse_join_on_expr(expr: &Expr) -> Result<(Option<String>, String, Option<String>, String)> {
+fn parse_join_on_expr(expr: Expr) -> Result<(Option<String>, String, Option<String>, String)> {
     match expr {
         Expr::BinaryOp { left, op, right } => {
             if !matches!(op, sqlparser::ast::BinaryOperator::Eq) {
@@ -169,8 +171,8 @@ fn parse_join_on_expr(expr: &Expr) -> Result<(Option<String>, String, Option<Str
                     "Only equality conditions are supported in JOIN ON clause".to_string(),
                 ));
             }
-            let (left_table, left_field) = parse_compound_ident_expr(left)?;
-            let (right_table, right_field) = parse_compound_ident_expr(right)?;
+            let (left_table, left_field) = parse_compound_ident_expr(*left)?;
+            let (right_table, right_field) = parse_compound_ident_expr(*right)?;
             Ok((left_table, left_field, right_table, right_field))
         }
         _ => Err(FireqlError::Unsupported(
@@ -179,30 +181,37 @@ fn parse_join_on_expr(expr: &Expr) -> Result<(Option<String>, String, Option<Str
     }
 }
 
-fn parse_compound_ident_expr(expr: &Expr) -> Result<(Option<String>, String)> {
-    match expr {
-        Expr::CompoundIdentifier(idents) if idents.len() == 2 => {
-            Ok((Some(idents[0].value.clone()), idents[1].value.clone()))
-        }
-        Expr::Identifier(ident) => Ok((None, ident.value.clone())),
-        _ => Err(FireqlError::Unsupported(
+fn parse_compound_ident_expr(expr: Expr) -> Result<(Option<String>, String)> {
+    let unsupported = || {
+        FireqlError::Unsupported(
             "JOIN ON clause requires field references in the form table.field or field".to_string(),
-        )),
+        )
+    };
+    match expr {
+        Expr::CompoundIdentifier(idents) => {
+            let mut idents = idents.into_iter();
+            match (idents.next(), idents.next(), idents.next()) {
+                (Some(first), Some(second), None) => Ok((Some(first.value), second.value)),
+                _ => Err(unsupported()),
+            }
+        }
+        Expr::Identifier(ident) => Ok((None, ident.value)),
+        _ => Err(unsupported()),
     }
 }
 
 /// Extracts the single string argument of `collection()` / `collection_group()`,
 /// accepting either a string literal (`'posts'`) or a bare identifier (`posts`).
-fn collection_function_arg(args: &[FunctionArg], context: &str) -> Result<String> {
-    if args.len() != 1 {
+fn collection_function_arg(args: Vec<FunctionArg>, context: &str) -> Result<String> {
+    let Ok([arg]) = <[FunctionArg; 1]>::try_from(args) else {
         return Err(FireqlError::Unsupported(format!(
             "{context} expects exactly one argument"
         )));
-    }
-    match &args[0] {
+    };
+    match arg {
         FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => match expr {
-            Expr::Value(_) => super::expr_to_string_literal(expr, context),
-            Expr::Identifier(ident) => Ok(ident.value.clone()),
+            Expr::Value(vws) => super::expr_to_string_literal(Expr::Value(vws), context),
+            Expr::Identifier(ident) => Ok(ident.value),
             other => Err(FireqlError::Unsupported(format!(
                 "{context} expects a string literal or identifier, got: {other}"
             ))),
@@ -213,7 +222,7 @@ fn collection_function_arg(args: &[FunctionArg], context: &str) -> Result<String
     }
 }
 
-fn parse_collection_group_args(args: &[FunctionArg]) -> Result<CollectionSpec> {
+fn parse_collection_group_args(args: Vec<FunctionArg>) -> Result<CollectionSpec> {
     let collection_id = collection_function_arg(args, "collection_group()")?;
     split_path(&collection_id, PathKind::CollectionId)?;
     Ok(CollectionSpec {
@@ -223,7 +232,7 @@ fn parse_collection_group_args(args: &[FunctionArg]) -> Result<CollectionSpec> {
     })
 }
 
-pub(in crate::sql) fn parse_collection_args(args: &[FunctionArg]) -> Result<CollectionSpec> {
+pub(in crate::sql) fn parse_collection_args(args: Vec<FunctionArg>) -> Result<CollectionSpec> {
     let raw = collection_function_arg(args, "collection()")?;
     let (collection_id, parent_path) = super::super::parse_collection_relative_path(&raw)?;
     Ok(CollectionSpec {
@@ -233,29 +242,32 @@ pub(in crate::sql) fn parse_collection_args(args: &[FunctionArg]) -> Result<Coll
     })
 }
 
-fn parse_object_name(name: &ObjectName) -> Result<CollectionSpec> {
-    if name.0.len() != 1 {
+fn parse_object_name(name: ObjectName) -> Result<CollectionSpec> {
+    let mut parts = name.0.into_iter();
+    let Some(first) = parts.next() else {
+        return Err(FireqlError::Unsupported(
+            "Only simple collection names are supported".to_string(),
+        ));
+    };
+    if parts.next().is_some() {
         return Err(FireqlError::Unsupported(
             "Only simple collection names are supported".to_string(),
         ));
     }
-    let ident = match &name.0[0] {
-        ObjectNamePart::Identifier(ident) => ident,
-        _ => {
-            return Err(FireqlError::Unsupported(
-                "Only simple collection names are supported".to_string(),
-            ))
-        }
+    let ObjectNamePart::Identifier(ident) = first else {
+        return Err(FireqlError::Unsupported(
+            "Only simple collection names are supported".to_string(),
+        ));
     };
     split_path(&ident.value, PathKind::CollectionId)?;
     Ok(CollectionSpec {
-        collection_id: ident.value.clone(),
+        collection_id: ident.value,
         parent_path: None,
         is_group: false,
     })
 }
 
-pub(in crate::sql) fn parse_insert_target(target: &TableObject) -> Result<CollectionSpec> {
+pub(in crate::sql) fn parse_insert_target(target: TableObject) -> Result<CollectionSpec> {
     match target {
         TableObject::TableName(name) => parse_object_name(name),
         TableObject::TableFunction(function) => {
@@ -265,7 +277,7 @@ pub(in crate::sql) fn parse_insert_target(target: &TableObject) -> Result<Collec
                     "Unsupported INSERT target function: {name}"
                 )));
             }
-            let args = super::extract_function_arg_list(&function.args)?;
+            let args = super::into_function_arg_list(function.args)?;
             parse_collection_args(args)
         }
         TableObject::TableQuery(_) => Err(FireqlError::Unsupported(
@@ -275,19 +287,23 @@ pub(in crate::sql) fn parse_insert_target(target: &TableObject) -> Result<Collec
 }
 
 pub(in crate::sql) fn object_name_to_string(name: &ObjectName) -> String {
-    name.0
-        .iter()
-        .filter_map(|part| match part {
-            ObjectNamePart::Identifier(ident) => Some(ident.value.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+    let mut out = String::new();
+    let mut first = true;
+    for part in &name.0 {
+        if let ObjectNamePart::Identifier(ident) = part {
+            if !first {
+                out.push('.');
+            }
+            first = false;
+            out.push_str(&ident.value);
+        }
+    }
+    out
 }
 
-pub(in crate::sql) fn object_name_to_field_path(name: &ObjectName) -> String {
-    field_path(name.0.iter().filter_map(|part| match part {
-        ObjectNamePart::Identifier(ident) => Some(ident.value.as_str()),
+pub(in crate::sql) fn object_name_to_field_path(name: ObjectName) -> String {
+    field_path_owned(name.0.into_iter().filter_map(|part| match part {
+        ObjectNamePart::Identifier(ident) => Some(ident.value),
         _ => None,
     }))
 }

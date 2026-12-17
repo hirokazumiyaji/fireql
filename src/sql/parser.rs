@@ -60,10 +60,10 @@ fn reject_unsupported_clauses(clauses: &[(bool, &str)]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn expr_to_string_literal(expr: &Expr, context: &str) -> Result<String> {
+pub(super) fn expr_to_string_literal(expr: Expr, context: &str) -> Result<String> {
     match expr {
-        Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) => Ok(s.clone()),
+        Expr::Value(vws) => match vws.value {
+            Value::SingleQuotedString(s) => Ok(s),
             _ => Err(FireqlError::Unsupported(format!(
                 "{context} expects a string literal"
             ))),
@@ -74,12 +74,12 @@ pub(super) fn expr_to_string_literal(expr: &Expr, context: &str) -> Result<Strin
     }
 }
 
-pub(super) fn extract_function_arg_list(
-    args: &FunctionArguments,
-) -> Result<&[sqlparser::ast::FunctionArg]> {
+pub(super) fn into_function_arg_list(
+    args: FunctionArguments,
+) -> Result<Vec<sqlparser::ast::FunctionArg>> {
     match args {
-        FunctionArguments::List(list) => Ok(&list.args),
-        FunctionArguments::None => Ok(&[]),
+        FunctionArguments::List(list) => Ok(list.args),
+        FunctionArguments::None => Ok(Vec::new()),
         _ => Err(FireqlError::Unsupported(
             "Subquery function arguments are not supported".to_string(),
         )),
@@ -112,11 +112,11 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
                 (update.output.is_some(), "OUTPUT"),
                 (update.or.is_some(), "UPDATE OR ..."),
             ])?;
-            let (collection, alias) = parse_table_with_joins(&update.table)?;
+            let (collection, alias) = parse_table_with_joins(update.table)?;
             let qualifier = table_qualifier(&collection, alias.as_deref());
             let mut filter = update
                 .selection
-                .map(|expr| filter::parse_filter_expr(&expr))
+                .map(filter::parse_filter_expr)
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
             strip_filter_qualifier(&mut filter, qualifier);
@@ -142,16 +142,16 @@ pub fn parse_sql(input: &str) -> Result<StatementAst> {
             let from = match delete.from {
                 FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => tables,
             };
-            if from.len() != 1 {
+            let Ok([table]) = <[sqlparser::ast::TableWithJoins; 1]>::try_from(from) else {
                 return Err(FireqlError::Unsupported(
                     "Only one FROM source is supported in DELETE".to_string(),
                 ));
-            }
-            let (collection, alias) = parse_table_with_joins(&from[0])?;
+            };
+            let (collection, alias) = parse_table_with_joins(table)?;
             let qualifier = table_qualifier(&collection, alias.as_deref());
             let mut filter = delete
                 .selection
-                .map(|expr| filter::parse_filter_expr(&expr))
+                .map(filter::parse_filter_expr)
                 .transpose()?
                 .ok_or(FireqlError::MissingWhere)?;
             strip_filter_qualifier(&mut filter, qualifier);
@@ -201,7 +201,7 @@ pub(super) fn parse_insert_select(
 
     let collection = match collection_override {
         Some(collection) => collection,
-        None => parse_insert_target(&insert.table)?,
+        None => parse_insert_target(insert.table)?,
     };
     if collection.is_group {
         return Err(FireqlError::Unsupported(
@@ -237,7 +237,7 @@ pub(super) fn parse_insert_select(
         Some(
             insert
                 .columns
-                .iter()
+                .into_iter()
                 .map(object_name_to_field_path)
                 .collect::<Vec<_>>(),
         )
@@ -363,7 +363,7 @@ fn parse_query(query: Query) -> Result<StatementAst> {
 }
 
 fn parse_select(
-    select: Select,
+    mut select: Select,
     order_by_exprs: Vec<OrderByExpr>,
     limit_expr: Option<Expr>,
 ) -> Result<StatementAst> {
@@ -401,10 +401,11 @@ fn parse_select(
         ));
     }
 
-    let (collection, alias, joins) = parse_table_with_joins_for_select(&select.from[0])?;
+    let table = select.from.remove(0);
+    let (collection, alias, joins) = parse_table_with_joins_for_select(table)?;
     let qualifier = table_qualifier(&collection, alias.as_deref());
     // JOIN rows keep alias-prefixed keys, so a JOIN projection must stay qualified.
-    let projection = parse_projection(&select.projection, joins.is_empty().then_some(qualifier))?;
+    let projection = parse_projection(select.projection, joins.is_empty().then_some(qualifier))?;
 
     if !joins.is_empty() && matches!(projection, SelectProjection::Aggregations(_)) {
         return Err(FireqlError::Unsupported(
@@ -414,7 +415,7 @@ fn parse_select(
 
     let mut filter = select
         .selection
-        .map(|expr| filter::parse_filter_expr(&expr))
+        .map(filter::parse_filter_expr)
         .transpose()?;
     if let Some(filter) = &mut filter {
         strip_filter_qualifier(filter, qualifier);
@@ -519,7 +520,14 @@ fn validate_join_filter_aliases(filter: &FilterExpr, right_names: &[&str]) -> Re
     }
 }
 
-fn parse_projection(items: &[SelectItem], qualifier: Option<&str>) -> Result<SelectProjection> {
+#[derive(Clone, Copy)]
+enum AggregateKind {
+    Count,
+    Sum,
+    Avg,
+}
+
+fn parse_projection(items: Vec<SelectItem>, qualifier: Option<&str>) -> Result<SelectProjection> {
     let unqualify = |field: &mut String| {
         if let Some(qualifier) = qualifier {
             strip_qualifier(field, qualifier);
@@ -547,25 +555,44 @@ fn parse_projection(items: &[SelectItem], qualifier: Option<&str>) -> Result<Sel
                 ));
             }
             SelectItem::UnnamedExpr(expr) => {
-                if let Some(mut agg) = parse_aggregate_expr(expr, None)? {
-                    unqualify_aggregation(&mut agg.func, unqualify);
-                    aggregates.push(agg);
-                } else {
-                    let mut field = parse_field_expr(expr)?;
-                    unqualify(&mut field);
-                    fields.push(field);
-                }
+                let expr = match expr {
+                    Expr::Function(function) => {
+                        reject_function_modifiers(&function, "Aggregate")?;
+                        let Some((kind, name_lower)) = aggregate_function(&function) else {
+                            return Err(FireqlError::Unsupported(format!(
+                                "Unsupported field expression: {function}"
+                            )));
+                        };
+                        let mut agg = parse_aggregate_function(function, kind, name_lower, None)?;
+                        unqualify_aggregation(&mut agg.func, unqualify);
+                        aggregates.push(agg);
+                        continue;
+                    }
+                    other => other,
+                };
+                let mut field = parse_field_expr(expr)?;
+                unqualify(&mut field);
+                fields.push(field);
             }
-            SelectItem::ExprWithAlias { expr, alias } => {
-                if let Some(mut agg) = parse_aggregate_expr(expr, Some(alias.value.clone()))? {
+            SelectItem::ExprWithAlias { expr, alias } => match expr {
+                Expr::Function(function) => {
+                    reject_function_modifiers(&function, "Aggregate")?;
+                    let Some((kind, name_lower)) = aggregate_function(&function) else {
+                        return Err(FireqlError::Unsupported(
+                            "SELECT field alias is not supported".to_string(),
+                        ));
+                    };
+                    let mut agg =
+                        parse_aggregate_function(function, kind, name_lower, Some(alias.value))?;
                     unqualify_aggregation(&mut agg.func, unqualify);
                     aggregates.push(agg);
-                } else {
+                }
+                _ => {
                     return Err(FireqlError::Unsupported(
                         "SELECT field alias is not supported".to_string(),
                     ));
                 }
-            }
+            },
             SelectItem::ExprWithAliases { .. } => {
                 return Err(FireqlError::Unsupported(
                     "SELECT field alias is not supported".to_string(),
@@ -603,32 +630,37 @@ fn unqualify_aggregation(func: &mut Aggregation, unqualify: impl Fn(&mut String)
     }
 }
 
-fn parse_aggregate_expr(expr: &Expr, alias: Option<String>) -> Result<Option<AggregationExpr>> {
-    let function = match expr {
-        Expr::Function(function) => function,
-        _ => return Ok(None),
+fn aggregate_function(function: &sqlparser::ast::Function) -> Option<(AggregateKind, String)> {
+    let name_lower = object_name_to_string(&function.name).to_ascii_lowercase();
+    let kind = match name_lower.as_str() {
+        "count" => AggregateKind::Count,
+        "sum" => AggregateKind::Sum,
+        "avg" => AggregateKind::Avg,
+        _ => return None,
     };
-
-    reject_function_modifiers(function, "Aggregate")?;
-
-    let name = object_name_to_string(&function.name);
-    let name_lower = name.to_ascii_lowercase();
-    let alias = alias.unwrap_or_else(|| name_lower.clone());
-
-    let func = match name_lower.as_str() {
-        "count" => {
-            parse_count_arg(&function.args)?;
-            Aggregation::Count
-        }
-        "sum" => Aggregation::Sum(parse_single_field_arg(&function.args, "SUM")?),
-        "avg" => Aggregation::Avg(parse_single_field_arg(&function.args, "AVG")?),
-        _ => return Ok(None),
-    };
-    Ok(Some(AggregationExpr { func, alias }))
+    Some((kind, name_lower))
 }
 
-fn parse_count_arg(args: &FunctionArguments) -> Result<()> {
-    let args = extract_function_arg_list(args)?;
+fn parse_aggregate_function(
+    function: sqlparser::ast::Function,
+    kind: AggregateKind,
+    name_lower: String,
+    alias: Option<String>,
+) -> Result<AggregationExpr> {
+    let func = match kind {
+        AggregateKind::Count => {
+            parse_count_arg(function.args)?;
+            Aggregation::Count
+        }
+        AggregateKind::Sum => Aggregation::Sum(parse_single_field_arg(function.args, "SUM")?),
+        AggregateKind::Avg => Aggregation::Avg(parse_single_field_arg(function.args, "AVG")?),
+    };
+    let alias = alias.unwrap_or(name_lower);
+    Ok(AggregationExpr { func, alias })
+}
+
+fn parse_count_arg(args: FunctionArguments) -> Result<()> {
+    let args = into_function_arg_list(args)?;
     if args.len() != 1 {
         return Err(FireqlError::Unsupported(
             "COUNT expects exactly one argument".to_string(),
@@ -648,19 +680,21 @@ fn parse_count_arg(args: &FunctionArguments) -> Result<()> {
     }
 }
 
-fn parse_single_field_arg(args: &FunctionArguments, label: &str) -> Result<String> {
-    let args = extract_function_arg_list(args)?;
+fn parse_single_field_arg(args: FunctionArguments, label: &str) -> Result<String> {
+    let args = into_function_arg_list(args)?;
     if args.len() != 1 {
         return Err(FireqlError::Unsupported(format!(
             "{label} expects exactly one argument"
         )));
     }
-    match &args[0] {
-        sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => parse_field_expr(expr),
-        _ => Err(FireqlError::Unsupported(format!(
+    let mut args = args.into_iter();
+    let Some(sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))) = args.next()
+    else {
+        return Err(FireqlError::Unsupported(format!(
             "{label} supports only field arguments"
-        ))),
-    }
+        )));
+    };
+    parse_field_expr(expr)
 }
 
 fn reject_duplicates<'a>(names: impl IntoIterator<Item = &'a str>, context: &str) -> Result<()> {
@@ -682,7 +716,7 @@ fn parse_order_and_limit_from_query_parts(
 ) -> Result<(Vec<OrderBy>, Option<u32>)> {
     let mut order_by = Vec::new();
     for expr in order_by_exprs {
-        let mut order = parse_order_by_expr(&expr)?;
+        let mut order = parse_order_by_expr(expr)?;
         strip_qualifier(&mut order.field, qualifier);
         order_by.push(order);
     }
@@ -690,20 +724,20 @@ fn parse_order_and_limit_from_query_parts(
     reject_duplicates(order_by.iter().map(|o| o.field.as_str()), "ORDER BY field")?;
 
     let limit = match limit_expr {
-        Some(expr) => parse_limit_expr(&expr)?,
+        Some(expr) => parse_limit_expr(expr)?,
         None => None,
     };
 
     Ok((order_by, limit))
 }
 
-fn parse_order_by_expr(expr: &OrderByExpr) -> Result<OrderBy> {
+fn parse_order_by_expr(expr: OrderByExpr) -> Result<OrderBy> {
     reject_unsupported_clauses(&[
         (expr.options.nulls_first.is_some(), "NULLS FIRST/LAST"),
         (expr.with_fill.is_some(), "WITH FILL"),
     ])?;
-    let field = parse_field_expr(&expr.expr)?;
-    let direction = match &expr.options.sort {
+    let field = parse_field_expr(expr.expr)?;
+    let direction = match expr.options.sort {
         Some(OrderBySort::Asc) | None => OrderDirection::Asc,
         Some(OrderBySort::Desc) => OrderDirection::Desc,
         Some(OrderBySort::Using(_)) => {
@@ -715,9 +749,9 @@ fn parse_order_by_expr(expr: &OrderByExpr) -> Result<OrderBy> {
     Ok(OrderBy { field, direction })
 }
 
-fn parse_limit_expr(expr: &Expr) -> Result<Option<u32>> {
+fn parse_limit_expr(expr: Expr) -> Result<Option<u32>> {
     match expr {
-        Expr::Value(vws) => match &vws.value {
+        Expr::Value(vws) => match vws.value {
             // Firestore sends LIMIT as an i32, so larger values would wrap to negatives.
             Value::Number(value, _) => value
                 .parse::<i32>()
@@ -746,7 +780,7 @@ fn parse_assignments(
 ) -> Result<Vec<(String, SqlValue)>> {
     let mut result = Vec::with_capacity(assignments.len());
     for assignment in assignments {
-        let mut field = match &assignment.target {
+        let mut field = match assignment.target {
             AssignmentTarget::ColumnName(name) => object_name_to_field_path(name),
             AssignmentTarget::Tuple(_) => {
                 return Err(FireqlError::Unsupported(
@@ -761,7 +795,7 @@ fn parse_assignments(
                 "SET __name__ is not supported".to_string(),
             ));
         }
-        let value = parse_value_expr(&assignment.value)?;
+        let value = parse_value_expr(assignment.value)?;
         result.push((field, value));
     }
     // A repeated field would yield a duplicated update mask path.

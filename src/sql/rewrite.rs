@@ -1,4 +1,4 @@
-use super::parser::{extract_function_arg_list, parse_collection_args, parse_insert_select};
+use super::parser::{into_function_arg_list, parse_collection_args, parse_insert_select};
 use super::{CollectionSpec, StatementAst};
 use crate::error::{FireqlError, Result};
 use sqlparser::ast::{Expr, Statement};
@@ -107,9 +107,7 @@ fn parse_collection_target_expr(target_expr: &str) -> Result<CollectionSpec> {
         .and_then(|mut parser| parser.parse_expr())
         .map_err(|e| FireqlError::SqlParse(e.to_string()))?;
     match expr {
-        Expr::Function(function) => {
-            parse_collection_args(extract_function_arg_list(&function.args)?)
-        }
+        Expr::Function(function) => parse_collection_args(into_function_arg_list(function.args)?),
         _ => Err(FireqlError::Unsupported(
             "INSERT target rewrite produced unsupported statement".to_string(),
         )),
