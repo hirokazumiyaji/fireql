@@ -20,20 +20,33 @@ pub(super) async fn execute_insert_select(
     stmt: InsertSelectStatement,
     batch_parallelism: usize,
 ) -> Result<FireqlOutput> {
-    let return_only_fields = insert_select_return_only_fields(&stmt.source.projection);
+    let InsertSelectStatement {
+        collection,
+        columns,
+        source,
+    } = stmt;
+    let crate::sql::SelectStatement {
+        collection: source_collection,
+        projection,
+        filter,
+        order_by,
+        limit,
+        ..
+    } = source;
+    let return_only_fields = insert_select_return_only_fields(&projection);
+    let projection = &projection;
     let planned = plan_select(
-        &stmt.source.collection,
-        stmt.source.filter.as_ref(),
-        &stmt.source.order_by,
-        stmt.source.limit,
-        return_only_fields.as_deref(),
+        source_collection,
+        filter,
+        order_by,
+        limit,
+        return_only_fields,
         Some(db.get_documents_path().as_str()),
     )?;
 
-    let collection_path = insert_collection_path(db, &stmt.collection);
+    let collection_path = insert_collection_path(db, &collection);
     let collection_path = collection_path.as_str();
-    let columns = stmt.columns.as_deref();
-    let projection = &stmt.source.projection;
+    let columns = columns.as_deref();
 
     // Stream the source query and write in BATCH_LIMIT-sized chunks so the
     // full source collection is never held in memory at once.
