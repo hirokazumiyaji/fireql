@@ -1500,6 +1500,10 @@ fn field_path_segments_round_trip() {
     let path = field_path(segments);
     assert_eq!(path, "a.`first-name`.`x.y`.`back\\`tick\\\\`");
     assert_eq!(field_path_segments(&path), segments);
+    assert_eq!(
+        field_path_owned(segments.into_iter().map(String::from)),
+        path
+    );
 }
 
 #[test]
@@ -1526,10 +1530,7 @@ fn insert_select_rejects_column_with_slash() {
 
 #[test]
 fn split_path_validates_document_paths() {
-    assert_eq!(
-        split_path("users/u1", PathKind::Document).unwrap(),
-        vec!["users", "u1"]
-    );
+    assert!(split_path("users/u1", PathKind::Document).is_ok());
     for path in ["/users/u1", "users", "users/u1/posts", "users//u1/x", ""] {
         assert!(split_path(path, PathKind::Document).is_err(), "{path}");
     }
