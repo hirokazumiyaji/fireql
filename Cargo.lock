@@ -689,9 +689,9 @@ dependencies = [
 
 [[package]]
 name = "firestore"
-version = "0.68.0"
+version = "0.69.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b8e30c19444c26c66e566ff90c03d4647ccbffc83ad710ee5df5e653be947b"
+checksum = "e7edd8d4c43a46803aa70f943abe3f5536fd79732049b81518595e8960f62bc7"
 dependencies = [
  "async-trait",
  "backon",
